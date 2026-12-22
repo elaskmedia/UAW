@@ -1,0 +1,48 @@
+{
+  "schema_version": "1.0",
+  "component": {
+    "id": "uaw.engine.comfyui",
+    "version": "0.1.0",
+    "kind": "engine",
+    "display_name": "ComfyUI Engine",
+    "publisher": "ComfyUI project",
+    "source": {
+      "repository": "https://github.com/comfyanonymous/ComfyUI",
+      "revision": "<immutable-commit-or-release-tag>",
+      "download_url": "<official-release-or-reviewed-package-url>"
+    },
+    "platforms": ["windows-x64"],
+    "capabilities": ["image.generate", "image.edit", "workflow.execute"],
+    "execution_modes": ["local"],
+    "dependencies": [],
+    "conflicts": [],
+    "requirements": {
+      "ram_mb_min": 8192,
+      "vram_mb_min": null,
+      "disk_bytes": null,
+      "compute_backends": ["cuda", "directml-if-supported-by-selected-workflow"]
+    },
+    "package": {
+      "format": "zip",
+      "size_bytes": null,
+      "sha256": "<sha256>",
+      "signature_ref": "<detached-signature-or-signed-catalog-entry>"
+    },
+    "license": {
+      "code_license": "<verified-license-identifier>",
+      "weights_license": "not-applicable-to-engine-package",
+      "redistribution": "review-required"
+    },
+    "runtime": {
+      "start_command": "<uaw-managed-launcher>",
+      "bind_address": "127.0.0.1",
+      "health_check": {
+        "type": "adapter_defined",
+        "profile": "comfyui-local"
+      }
+    },
+    "permissions": ["filesystem.read:model_store", "filesystem.write:project"],
+    "trust_tier": "reviewed",
+    "limitations": ["Model assets are separate catalog entries and require independent license review."]
+  }
+}

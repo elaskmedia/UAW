@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0",
+  "task_id": "task_example_001",
+  "project_id": "project_example_001",
+  "conversation_id": "conversation_example_001",
+  "mode": "local",
+  "request": {
+    "text": "Create a project report and a spreadsheet with a summary table.",
+    "attachments": []
+  },
+  "preferences": {
+    "quality": "balanced",
+    "allow_parallel_steps": true,
+    "allow_install_suggestions": true
+  },
+  "constraints": {
+    "allowed_workspace": "project://project_example_001/",
+    "network_policy": "local_only",
+    "max_estimated_cost_usd": 0
+  }
+}

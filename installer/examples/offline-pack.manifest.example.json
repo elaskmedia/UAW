@@ -1,0 +1,36 @@
+{
+  "schema_version": "1.0",
+  "pack_id": "uaw-offline-custom-example",
+  "pack_version": "0.1.0",
+  "profile": "custom",
+  "target": {
+    "os": "windows-11",
+    "architecture": "x86_64",
+    "hardware_profile": "balanced"
+  },
+  "catalog_version": "0.1.0",
+  "created_at": "2026-12-23T00:00:00Z",
+  "components": [
+    {
+      "component_id": "uaw.runtime.python",
+      "version": "<pinned-version>",
+      "archive": "parts/runtime-python.zip",
+      "sha256": "<sha256>",
+      "redistribution_status": "approved"
+    }
+  ],
+  "required_parts": ["parts/runtime-python.zip"],
+  "license_notices": ["licenses/THIRD_PARTY_NOTICES.txt"],
+  "excluded_assets": [
+    {
+      "asset_id": "<asset-id>",
+      "reason": "not approved for redistribution",
+      "action": "user_import_required"
+    }
+  ],
+  "signature": {
+    "algorithm": "Ed25519",
+    "key_id": "uaw-release-key-2026",
+    "file": "manifest.sig"
+  }
+}

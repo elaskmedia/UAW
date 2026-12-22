@@ -1,0 +1,49 @@
+# Build outputs
+/target/
+/dist/
+/build/
+/out/
+
+# Frontend
+node_modules/
+.vite/
+.turbo/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Local model and engine assets (never commit large weights)
+models/
+model-store/
+engine-store/
+*.safetensors
+*.gguf
+*.ckpt
+*.pt
+*.pth
+
+# User data and runtime files
+.uaw-data/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.log
+
+# IDE/OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
