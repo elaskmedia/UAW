@@ -1,4 +1,6 @@
-use crate::process::ProcessJob;
+use crate::process::{
+    mark_low_integrity_dir, sandboxed_environment, ManagedProcess, ProcessSpec, SandboxPolicy,
+};
 use crate::secrets::{protect_secret, unprotect_secret};
 use crate::security::StorageRoot;
 use crate::tools::{InvokeToolInput, ToolGateway};
@@ -6,9 +8,9 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -55,6 +57,8 @@ pub struct McpService {
     connection: Mutex<Connection>,
     cancellations: Mutex<HashMap<u64, (i64, Arc<AtomicBool>)>>,
     sequence: AtomicU64,
+    workspace: PathBuf,
+    sandbox_temp: PathBuf,
 }
 
 impl McpService {
@@ -70,10 +74,16 @@ impl McpService {
         connection
             .execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")
             .map_err(|error| error.to_string())?;
+        let workspace = root.canonical().to_path_buf();
+        let sandbox_temp = workspace.join("sandbox-tmp");
+        fs::create_dir_all(&sandbox_temp).map_err(|error| error.to_string())?;
+        mark_low_integrity_dir(&sandbox_temp).map_err(|error| error.to_string())?;
         Ok(Self {
             connection: Mutex::new(connection),
             cancellations: Mutex::new(HashMap::new()),
             sequence: AtomicU64::new(1),
+            workspace,
+            sandbox_temp,
         })
     }
 
@@ -164,7 +174,12 @@ impl McpService {
         }
         let (operation, cancellation) = self.register_cancellation(server_id)?;
         let result = (|| {
-            let mut client = McpClient::start(&server.command, &server.args)?;
+            let mut client = McpClient::start(
+                &server.command,
+                &server.args,
+                &self.workspace,
+                &self.sandbox_temp,
+            )?;
             client.initialize_cancellable(&cancellation)?;
             client.request_cancellable("tools/list", json!({}), MCP_CONTROL_TIMEOUT, &cancellation)
         })();
@@ -183,7 +198,12 @@ impl McpService {
         }
         let (operation, cancellation) = self.register_cancellation(input.server_id)?;
         let result = (|| {
-            let mut client = McpClient::start(&server.command, &server.args)?;
+            let mut client = McpClient::start(
+                &server.command,
+                &server.args,
+                &self.workspace,
+                &self.sandbox_temp,
+            )?;
             client.initialize_cancellable(&cancellation)?;
             client.request_cancellable(
                 "tools/call",
@@ -231,38 +251,49 @@ impl McpService {
 }
 
 struct McpClient {
-    child: Child,
-    stdin: ChildStdin,
+    process: ManagedProcess,
+    stdin: File,
     responses: Receiver<Result<String, String>>,
-    job: Option<ProcessJob>,
     sequence: u64,
 }
 
 impl McpClient {
-    fn start(command: &str, args: &[String]) -> Result<Self, String> {
-        let mut child = Command::new(command)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| format!("cannot start MCP server: {error}"))?;
-        let job = ProcessJob::attach(child.id()).ok();
-        let stdin = child
-            .stdin
-            .take()
+    /// Starts an MCP server inside the restricted Low-integrity sandbox. The
+    /// server receives a minimal environment, TEMP/TMP in a Low sandbox
+    /// directory, the StorageRoot as cwd, and no inherited credentials.
+    fn start(
+        command: &str,
+        args: &[String],
+        workspace: &Path,
+        sandbox_temp: &Path,
+    ) -> Result<Self, String> {
+        let mut process = ManagedProcess::spawn(&ProcessSpec {
+            program: PathBuf::from(command),
+            args: args.to_vec(),
+            cwd: workspace.to_path_buf(),
+            env: sandboxed_environment(sandbox_temp),
+            sandbox: SandboxPolicy::Restricted,
+        })
+        .map_err(|error| format!("cannot start MCP server: {error}"))?;
+        let stdin = process
+            .take_stdin()
             .ok_or_else(|| "MCP stdin unavailable".to_owned())?;
-        let stdout = child
-            .stdout
-            .take()
+        let stdout = process
+            .take_stdout()
             .ok_or_else(|| "MCP stdout unavailable".to_owned())?;
+        if let Some(mut stderr) = process.take_stderr() {
+            // Drain stderr so a chatty server cannot block on a full pipe.
+            thread::spawn(move || {
+                let mut buffer = [0u8; 8192];
+                while matches!(stderr.read(&mut buffer), Ok(read) if read > 0) {}
+            });
+        }
         let (sender, responses) = mpsc::channel();
         thread::spawn(move || read_mcp_lines(BufReader::new(stdout), sender));
         Ok(Self {
-            child,
+            process,
             stdin,
             responses,
-            job,
             sequence: 1,
         })
     }
@@ -342,11 +373,7 @@ fn receive_mcp_line(
 
 impl Drop for McpClient {
     fn drop(&mut self) {
-        if let Some(job) = &self.job {
-            let _ = job.terminate();
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = self.process.terminate_tree();
     }
 }
 

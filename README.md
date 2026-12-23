@@ -26,6 +26,7 @@ UAW проектируется как настольное приложение 
 - [`docs/adr/`](docs/adr/) — записи архитектурных решений.
 - [`ADR-008`](docs/adr/ADR-008-infrastructure-only-p0.md) — границы и критерии завершения инфраструктурного P0.
 - [`ADR-009`](docs/adr/ADR-009-trust-and-process-boundaries.md)—[`ADR-013`](docs/adr/ADR-013-p0-build-toolchain.md) — граница доверия, минимальный IPC, безопасность, SQLite и воспроизводимая Windows-сборка P0.
+- [`ADR-019`](docs/adr/ADR-019-untrusted-helper-sandbox.md) — sandbox MCP-серверов и внешних движков: restricted LUA token, Low integrity level, Job Object с UI-ограничениями.
 - [`docs/P0_READINESS.md`](docs/P0_READINESS.md) — история предложений и вопросов, часть которых закрыта ADR-009—ADR-013.
 - [`docs/reports/P0_IMPLEMENTATION_REPORT.md`](docs/reports/P0_IMPLEMENTATION_REPORT.md) — результаты реализации, проверок и smoke-теста P0.
 
@@ -41,7 +42,7 @@ UAW проектируется как настольное приложение 
 
 Архитектурная база в [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) утверждена как целевая архитектура UAW. Каноническим источником требований является [`docs/SRS.md`](docs/SRS.md); `docs/UAW_SRS_Architecture_0.1.docx` является экспортной версией и может отставать от Markdown-источника.
 
-Разработка началась с P0 по [ADR-008](docs/adr/ADR-008-infrastructure-only-p0.md). Реализация P2/P3 и внешних адаптеров зафиксирована в [ADR-015](docs/adr/ADR-015-p2-p3-adapter-expansion.md), hardening MCP, подтверждений, файловых handle, checksum миграций и recovery — в [ADR-016](docs/adr/ADR-016-p2-hardening-and-recovery.md). Следующая незавершённая граница — sandbox внешних процессов, полноценные форматы документов, автоматизированное управление ПК/браузером и дистрибуция.
+Разработка началась с P0 по [ADR-008](docs/adr/ADR-008-infrastructure-only-p0.md). Реализация P2/P3 и внешних адаптеров зафиксирована в [ADR-015](docs/adr/ADR-015-p2-p3-adapter-expansion.md), hardening MCP, подтверждений, файловых handle, checksum миграций и recovery — в [ADR-016](docs/adr/ADR-016-p2-hardening-and-recovery.md). MCP-серверы и внешние движки изолированы restricted LUA-токеном и Low integrity level в [ADR-019](docs/adr/ADR-019-untrusted-helper-sandbox.md). Следующая незавершённая граница — AppContainer/сетевая изоляция, полноценные форматы документов, автоматизированное управление ПК/браузером и дистрибуция.
 
 ## Первая контрольная точка — завершение P0
 

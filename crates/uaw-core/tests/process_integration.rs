@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
-use uaw_core::process::{ManagedProcess, ProcessSpec};
+use uaw_core::process::{ManagedProcess, ProcessSpec, SandboxPolicy};
 
 fn python() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -37,6 +37,7 @@ fn base_spec(script: &str) -> ProcessSpec {
         args: vec!["-B".to_owned(), "-c".to_owned(), script.to_owned()],
         cwd: std::env::current_dir().unwrap(),
         env,
+        sandbox: SandboxPolicy::Inherit,
     }
 }
 

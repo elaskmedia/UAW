@@ -1,5 +1,8 @@
 use crate::hardware::find_in_path;
-use crate::process::{minimal_environment, run_bounded, ProcessOutput, ProcessSpec};
+use crate::process::{
+    mark_low_integrity_dir, run_bounded, sandboxed_environment, ProcessOutput, ProcessSpec,
+    SandboxPolicy,
+};
 use crate::security::StorageRoot;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -36,6 +39,7 @@ pub struct FrameExtractInput {
 pub struct FfmpegService {
     root: StorageRoot,
     executable: Option<PathBuf>,
+    sandbox_temp: PathBuf,
 }
 
 impl FfmpegService {
@@ -43,8 +47,20 @@ impl FfmpegService {
         let root = StorageRoot::create(storage_root).map_err(|error| error.to_string())?;
         root.create_dir_all(Path::new("media"))
             .map_err(|error| format!("create media root: {error}"))?;
+        let media_dir = root.canonical().join("media");
+        mark_low_integrity_dir(&media_dir)
+            .map_err(|error| format!("prepare sandboxed media directory: {error}"))?;
+        let sandbox_temp = root.canonical().join("sandbox-tmp");
+        fs::create_dir_all(&sandbox_temp)
+            .map_err(|error| format!("create sandbox temp directory: {error}"))?;
+        mark_low_integrity_dir(&sandbox_temp)
+            .map_err(|error| format!("prepare sandbox temp directory: {error}"))?;
         let executable = find_in_path(&["ffmpeg.exe", "ffmpeg"]);
-        Ok(Self { root, executable })
+        Ok(Self {
+            root,
+            executable,
+            sandbox_temp,
+        })
     }
 
     pub fn capability(&self) -> MediaCapability {
@@ -200,7 +216,8 @@ impl FfmpegService {
                 program: executable.to_path_buf(),
                 args,
                 cwd: self.root.canonical().to_path_buf(),
-                env: minimal_environment(),
+                env: sandboxed_environment(&self.sandbox_temp),
+                sandbox: SandboxPolicy::Restricted,
             },
             timeout,
             OUTPUT_LIMIT,

@@ -646,7 +646,7 @@ impl P1Service {
         result
     }
 
-    pub(crate) fn send_message_with_cancellation<F>(
+    pub fn send_message_with_cancellation<F>(
         &self,
         input: SendMessageInput,
         mut on_delta: F,
@@ -1484,9 +1484,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(result.assistant_message.status, "cancelled");
-        assert!(service
-            .reserve_cancellation(conversation.id)
-            .is_ok());
+        assert!(service.reserve_cancellation(conversation.id).is_ok());
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock

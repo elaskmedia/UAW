@@ -1,5 +1,8 @@
 use crate::hardware::find_in_path;
-use crate::process::{minimal_environment, run_bounded, ProcessOutput, ProcessSpec};
+use crate::process::{
+    mark_low_integrity_dir, run_bounded, sandboxed_environment, ProcessOutput, ProcessSpec,
+    SandboxPolicy,
+};
 use crate::security::StorageRoot;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -19,6 +22,7 @@ pub struct ModelConvertInput {
 
 pub struct ExternalEngineService {
     root: StorageRoot,
+    sandbox_temp: PathBuf,
 }
 
 impl ExternalEngineService {
@@ -28,7 +32,15 @@ impl ExternalEngineService {
             root.create_dir_all(Path::new(directory))
                 .map_err(|error| error.to_string())?;
         }
-        Ok(Self { root })
+        let artifacts = root.canonical().join("artifacts");
+        mark_low_integrity_dir(&artifacts)
+            .map_err(|error| format!("prepare sandboxed artifacts directory: {error}"))?;
+        let sandbox_temp = root.canonical().join("sandbox-tmp");
+        fs::create_dir_all(&sandbox_temp)
+            .map_err(|error| format!("create sandbox temp directory: {error}"))?;
+        mark_low_integrity_dir(&sandbox_temp)
+            .map_err(|error| format!("prepare sandbox temp directory: {error}"))?;
+        Ok(Self { root, sandbox_temp })
     }
 
     pub fn blender_convert(&self, input: ModelConvertInput) -> Result<Value, String> {
@@ -146,7 +158,8 @@ impl ExternalEngineService {
                 program: executable.to_path_buf(),
                 args,
                 cwd: self.root.canonical().to_path_buf(),
-                env: minimal_environment(),
+                env: sandboxed_environment(&self.sandbox_temp),
+                sandbox: SandboxPolicy::Restricted,
             },
             timeout,
             OUTPUT_LIMIT,

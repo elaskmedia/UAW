@@ -1,11 +1,11 @@
 use crate::config::{PythonConfig, ValidatedConfig};
 use crate::logging::StructuredLogger;
-use crate::process::{ManagedProcess, ProcessSpec, ProcessState};
+use crate::process::{ManagedProcess, ProcessSpec, ProcessState, SandboxPolicy};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::ChildStdin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -104,7 +104,7 @@ pub fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Re
 
 pub struct PythonRuntime {
     process: Arc<ManagedProcess>,
-    stdin: Arc<Mutex<ChildStdin>>,
+    stdin: Arc<Mutex<File>>,
     events: Receiver<StreamEvent>,
     stderr_lines: Arc<Mutex<Vec<String>>>,
     state: ConnectionState,
@@ -592,23 +592,19 @@ fn strip_cr(bytes: &[u8]) -> &[u8] {
     bytes.strip_suffix(b"\r").unwrap_or(bytes)
 }
 
-fn process_take_stdin(process: &mut ManagedProcess) -> Result<ChildStdin, IpcError> {
+fn process_take_stdin(process: &mut ManagedProcess) -> Result<File, IpcError> {
     process
         .take_stdin()
         .ok_or_else(|| IpcError::Io("child stdin is unavailable".to_owned()))
 }
 
-fn process_take_stdout(
-    process: &mut ManagedProcess,
-) -> Result<std::process::ChildStdout, IpcError> {
+fn process_take_stdout(process: &mut ManagedProcess) -> Result<File, IpcError> {
     process
         .take_stdout()
         .ok_or_else(|| IpcError::Io("child stdout is unavailable".to_owned()))
 }
 
-fn process_take_stderr(
-    process: &mut ManagedProcess,
-) -> Result<std::process::ChildStderr, IpcError> {
+fn process_take_stderr(process: &mut ManagedProcess) -> Result<File, IpcError> {
     process
         .take_stderr()
         .ok_or_else(|| IpcError::Io("child stderr is unavailable".to_owned()))
@@ -711,6 +707,7 @@ fn build_process_spec(paths: &RuntimePaths, config: &PythonConfig) -> ProcessSpe
         args: vec!["-B".to_owned(), "-m".to_owned(), config.module.clone()],
         cwd: paths.source_dir.clone(),
         env,
+        sandbox: SandboxPolicy::Inherit,
     }
 }
 

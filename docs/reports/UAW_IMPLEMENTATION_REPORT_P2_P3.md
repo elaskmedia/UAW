@@ -1,5 +1,9 @@
 # UAW: итоговый отчёт о реализации и проверке (P2/P3 и адаптеры)
 
+> Исторический документ предыдущей итерации. Актуальный статус и ограничения —
+> [UAW_FINAL_IMPLEMENTATION_AND_AUDIT.md](UAW_FINAL_IMPLEMENTATION_AND_AUDIT.md);
+> sandbox MCP и внешних движков — [ADR-019](../adr/ADR-019-untrusted-helper-sandbox.md).
+
 **Дата:** 2026-12-23  
 **Ветка:** `main`  
 **HEAD:** `a93f564` (коммит не создавался)  

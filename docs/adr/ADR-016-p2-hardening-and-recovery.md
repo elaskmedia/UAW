@@ -34,6 +34,9 @@
 ## Открытые ограничения
 
 - MCP и внешние движки пока не изолированы AppContainer или restricted token.
+  Частично пересмотрено в [ADR-019](ADR-019-untrusted-helper-sandbox.md):
+  restricted LUA token и Low integrity реализованы; AppContainer и сетевая
+  изоляция остаются открытыми.
 - Удаление файлов и внешние парсеры не переведены на handle-based broker.
 - Автоматический retry не применяется к сетевым вызовам planner и MCP call.
 - Параллельное выполнение задач ограничено общей SQLite-блокировкой состояния.

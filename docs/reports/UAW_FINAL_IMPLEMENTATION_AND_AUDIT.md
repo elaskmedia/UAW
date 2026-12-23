@@ -2,7 +2,7 @@
 
 **Дата:** 2026-12-23  
 **Ветка:** `main`  
-**HEAD:** `a93f564` (коммит не создавался)  
+**Ревизия:** 2 — security-итерация поверх коммита `5dee4c2`  
 **Статус:** частично реализованный продукт; P4–P10 полностью не завершены.
 
 ## 1. Итог
@@ -98,16 +98,16 @@ ComfyUI endpoint не настроен. Поведение отсутствия 
 
 - `cargo fmt --all -- --check` — успешно;
 - `cargo clippy --workspace --all-targets -- -D warnings` — успешно;
-- `cargo test --workspace` — 58 тестов прошли: 47 unit `uaw-core` (включая
-  10 Hardware и 7 Hardware-profile tests), 1 application integration, 2 process integration и
+- `cargo test --workspace` — 74 теста прошли: 63 unit `uaw-core` (включая
+  5 Process tests), 1 application integration, 2 process integration и
   8 runtime integration;
 - Python `unittest` — 11/11;
 - `npm run typecheck` — успешно;
 - `npm run build` — production Vite build успешен;
 - `npm run tauri build` — Release EXE создан;
-- Release smoke: процесс стартовал, был активен, штатно закрыт, exit code 0;
-  временный StorageRoot создан и удалён после проверки.
-- Release Desktop EXE имеет размер 15 343 104 байта.
+- Release smoke после security-итерации: процесс стартовал, был активен через
+  8 секунд, штатно закрыт, exit code 0; временный StorageRoot создан и удалён.
+- Release Desktop EXE (security-итерация) имеет размер 15 440 896 байт.
 - Реальный Hardware-тест на ROG Zephyrus G15 обнаружил Ryzen 7 5800HS (8 ядер,
   16 потоков), 23.41 GiB RAM, AMD Radeon и NVIDIA RTX 3080 с отдельными
   DXGI-показателями памяти, два NVMe и три тома без предупреждений источников.
@@ -133,9 +133,15 @@ ComfyUI endpoint не настроен. Поведение отсутствия 
 
 Остаточные проблемы:
 
-- **High:** MCP servers и внешние движки получают права текущего пользователя
-  Windows, не изолированы AppContainer/restricted token; вредоносный model file
-  может эксплуатировать парсер upstream-движка.
+- **High — закрыто в security-итерации (ADR-019):** MCP-серверы и внешние движки
+  больше не наследуют токен пользователя. Используются restricted LUA token
+  (`DISABLE_MAX_PRIVILEGE | LUA_TOKEN`), Low integrity level, минимальное
+  окружение, явный stdio handle list и Job Object с UI-ограничениями; запись
+  разрешена только в Low-помеченные каталоги `artifacts`, `media`,
+  `sandbox-tmp`.
+- **Medium — граница sandbox по ADR-019:** токен целостности не изолирует сеть и
+  не запрещает чтение пользовательских файлов; запрещена только запись за
+  пределы Low-каталогов. AppContainer и сетевая изоляция не реализованы.
 - **Medium:** `project.read_text`, `project.write_text`, документы и исходные
   файлы движков используют handle-проверку там, где возвращается открытый файл.
   Операции `project.mkdir`, `project.delete` и часть выходных файлов адаптеров
@@ -171,17 +177,18 @@ npm --prefix apps/desktop run tauri build
 
 - Release EXE: `D:\AI Projects\UAW\target\release\uaw-desktop.exe`.
 - MCP stdio server: `D:\AI Projects\UAW\target\release\uaw-mcp-server.exe`
-  (2 363 904 байта).
+  (2 375 168 байт).
 - Installer: отсутствует.
 - Full Offline Pack: отсутствует.
 - Custom Offline Pack: отсутствует.
 - Этот отчёт: `docs/reports/UAW_FINAL_IMPLEMENTATION_AND_AUDIT.md`.
-- Git: HEAD `a93f564`, изменения остаются в рабочем дереве; не staged, коммиты не
-  создавались.
+- Git: базовая реализация P0–P3 — коммит `5dee4c2`; security-итерация
+  (ADR-019) — отдельный коммит поверх него.
 
 ## 9. Точка продолжения
 
-1. Утвердить политику sandbox/restricted token для MCP и внешних движков.
+1. AppContainer и сетевая изоляция helper-процессов как развитие ADR-019;
+   закрытие оставшихся path-based TOCTOU через File Broker.
 2. Добавить отмену активного MCP call и persistent session lifecycle.
 3. Завершить P3 rich-объекты и Unicode PDF через выбранный офисный/PDF engine.
 4. Реализовать P6, P7 и полные очереди P5/P8; затем подписанный catalog,
@@ -216,8 +223,49 @@ npm --prefix apps/desktop run tauri build
 | Rich-документы, диаграммы, Unicode PDF | Not implemented |
 | Hardware diagnostics и профиль | Implemented and verified на Windows 11 ROG Zephyrus G15; другие конфигурации и фактическая установка по профилю не проверены |
 | ComfyUI/FFmpeg/Blender/FreeCAD adapters | Partially implemented; нет движков для end-to-end проверки |
-| MCP/AppContainer sandbox внешних движков | Not implemented |
+| Sandbox MCP и внешних движков (restricted LUA token, Low integrity) | Implemented and verified unit-тестами (ADR-019); AppContainer и сетевая изоляция не реализованы |
 | File Broker для удаления и внешних парсеров | Partially implemented |
 | P6 UI Automation/Playwright | Not implemented |
 | P7 audio/music | Not implemented |
 | Catalog, Installer, Offline Packs, update/rollback | Not implemented |
+
+## 11. Security-итерация: sandbox helper-процессов
+
+Архитектурное основание: [ADR-019](../adr/ADR-019-untrusted-helper-sandbox.md).
+
+- `ProcessSpec.sandbox` разделяет доверенный Python Orchestrator (`Inherit`)
+  и недоверенные helper-процессы (`Restricted`): MCP-серверы, FFmpeg, Blender,
+  FreeCADCmd.
+- `Restricted`-процесс стартует с токеном `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE
+  | LUA_TOKEN)` и Low integrity level через `CreateProcessAsUserW` в состоянии
+  `CREATE_SUSPENDED`; наследуются только три stdio handle
+  (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), окружение — из
+  `sandboxed_environment`: минимальный набор плюс `TEMP`/`TMP` в
+  `sandbox-tmp`.
+- Процесс назначается в Job Object с `KILL_ON_JOB_CLOSE` и UI-ограничениями до
+  `ResumeThread`; ошибка любого шага прерывает запуск (fail-closed).
+- `mark_low_integrity_dir` навешивает наследуемую метку Low
+  (`S:(ML;OICI;NW;;;LW)`) на `artifacts`, `media` и `sandbox-tmp` при
+  открытии сервисов. Запись за пределы этих каталогов для sandbox-процессов
+  блокируется ядром Windows (no-write-up).
+- MCP-серверы получили минимальное окружение, `cwd` = StorageRoot и вычитывание
+  stderr отдельным потоком (раньше stderr был `Stdio::null`).
+- Python Orchestrator остаётся `Inherit` по ADR-009; его stdio-контракт не
+  изменился.
+
+Проверено на Windows 11 x64:
+
+- `cargo fmt --all -- --check` — успешно;
+- `cargo clippy --workspace --all-targets -- -D warnings` — успешно;
+- `cargo test --workspace` — 74 теста прошли (63 unit `uaw-core` + 1 + 2 + 8
+  интеграционных), включая новые `process::tests`: запуск с перенаправленным
+  stdio, запрет записи в Medium-каталог и разрешение записи в Low-каталог;
+- `npm --prefix apps/desktop run tauri build` — Release EXE пересобран
+  (15 440 896 байт); `cargo build --release -p uaw-core --bin uaw-mcp-server` —
+  MCP server пересобран (2 375 168 байт);
+- Release smoke с временным `UAW_DATA_ROOT`: процесс был активен через 8 секунд,
+  штатно закрыт с кодом 0, временный каталог удалён.
+
+Ограничения: см. ADR-019. Sandbox не заменяет AppContainer и сетевую изоляцию,
+не защищает конфиденциальность пользовательских файлов при чтении и не снимает
+оставшиеся path-based TOCTOU-риски File Broker.

@@ -18,3 +18,4 @@
 - [ADR-016](ADR-016-p2-hardening-and-recovery.md) — MCP limits/lifecycle, нативное подтверждение, handle-проверка и восстановимые задачи.
 - [ADR-017](ADR-017-hardware-detection-sources.md) — независимые источники Hardware Detection, DXGI и `GlobalMemoryStatusEx`, частичные результаты и ограничения VRAM.
 - [ADR-018](ADR-018-hardware-profile-guidance.md) — консервативная рекомендация Lite/Balanced/Performance, ручной Advanced и сохранение выбора профиля.
+- [ADR-019](ADR-019-untrusted-helper-sandbox.md) — sandbox MCP-серверов и внешних движков: restricted LUA token, Low integrity и Job Object с UI-ограничениями.
