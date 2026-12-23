@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { APP_INFO, SUPPORT } from "./branding";
 
 type Mode = "local" | "cloud";
 type ProviderKind = "ollama" | "openai_compatible";
@@ -139,6 +140,13 @@ const TEXT_EXTENSIONS = new Set([
 const gibibytes = (bytes: number | null) =>
   bytes === null ? "недоступно" : `${(bytes / 1024 / 1024 / 1024).toFixed(1)} ГиБ`;
 
+const CLOUD_PRESETS: Record<string, { name: string; base_url: string; model: string; keyUrl: string }> = {
+  openai: { name: "OpenAI", base_url: "https://api.openai.com/v1", model: "gpt-4.1-mini", keyUrl: "https://platform.openai.com/api-keys" },
+  openrouter: { name: "OpenRouter", base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", keyUrl: "https://openrouter.ai/keys" },
+  deepseek: { name: "DeepSeek", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat", keyUrl: "https://platform.deepseek.com/api_keys" },
+  groq: { name: "Groq", base_url: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", keyUrl: "https://console.groq.com/keys" },
+};
+
 const hardwareStatusLabel: Record<DataStatus, string> = {
   available: "достоверно",
   partial: "частично",
@@ -224,10 +232,23 @@ function App() {
   const [modelSource, setModelSource] = useState("input.glb");
   const [modelDestination, setModelDestination] = useState("output.stl");
   const [modelResult, setModelResult] = useState("");
+  const [advanced, setAdvanced] = useState(() => localStorage.getItem("uaw-advanced") === "1");
+  const [overlay, setOverlay] = useState<"support" | "about" | null>(null);
+  const [wizardBusy, setWizardBusy] = useState<string | null>(null);
+  const [wizardNote, setWizardNote] = useState<string | null>(null);
+  const [cloudPreset, setCloudPreset] = useState("openai");
+  const [cloudKey, setCloudKey] = useState("");
+  const [cloudModel, setCloudModel] = useState("");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const selectedIdRef = useRef<number | null>(null);
 
   const active = useMemo(() => conversations.find((item) => item.id === selectedId) ?? null, [conversations, selectedId]);
   const modeProviders = useMemo(() => providers.filter((item) => item.enabled && item.mode === newMode), [providers, newMode]);
+  const hasEnabledProvider = useMemo(() => providers.some((item) => item.enabled), [providers]);
+
+  useEffect(() => {
+    localStorage.setItem("uaw-advanced", advanced ? "1" : "0");
+  }, [advanced]);
 
   useEffect(() => {
     selectedIdRef.current = selectedId;
@@ -293,9 +314,10 @@ function App() {
       setGlobalGeneration(generation);
       setTools(toolList);
       setToolAudit(audit);
-      if (providerList.length === 0) setView("providers");
       const firstLocal = providerList.find((item) => item.enabled && item.mode === "local");
+      const firstAny = providerList.find((item) => item.enabled);
       if (firstLocal) { setProviderId(firstLocal.id); setNewMode("local"); }
+      else if (firstAny) { setProviderId(firstAny.id); setNewMode(firstAny.mode); }
       if (conversationList.length > 0) await selectConversation(conversationList[0].id);
     } catch (reason) {
       setError(String(reason));
@@ -671,40 +693,153 @@ function App() {
     setProviderId(first?.id ?? null);
   }
 
+  async function connectOllama() {
+    setWizardBusy("ollama"); setWizardNote(null); setError(null);
+    try {
+      const existing = providers.find((item) => item.mode === "local" && item.kind === "ollama");
+      const draft = {
+        id: existing?.id ?? null, name: "Ollama (локально)", mode: "local" as const, kind: "ollama" as const,
+        base_url: "http://127.0.0.1:11434", default_model: existing?.default_model || "llama3.2",
+        api_key: null, enabled: false,
+      };
+      const saved = await invoke<Provider>("p1_save_provider", { input: draft });
+      await refreshProviders();
+      try {
+        await invoke<string>("p1_test_provider", { id: saved.id });
+        let model = saved.default_model;
+        try {
+          const models = await invoke<string[]>("p1_available_models", { id: saved.id });
+          if (models.length > 0) model = models[0];
+        } catch { /* оставляем модель по умолчанию */ }
+        await invoke<Provider>("p1_save_provider", {
+          input: { ...draft, id: saved.id, default_model: model, enabled: true },
+        });
+        await refreshProviders();
+        setNewMode("local"); setProviderId(saved.id);
+        setNotice(`Ollama подключена, выбрана модель «${model}». Напишите первое сообщение в чат.`);
+      } catch (reason) {
+        setWizardNote(`Ollama пока не отвечает на 127.0.0.1:11434. Если её ещё нет, скачайте с ollama.com/download, выполните «ollama pull llama3.2» и нажмите кнопку ещё раз. Подробности: ${String(reason)}`);
+      }
+    } catch (reason) { setError(String(reason)); }
+    finally { setWizardBusy(null); }
+  }
+
+  async function connectCloud() {
+    const preset = CLOUD_PRESETS[cloudPreset];
+    if (!cloudKey.trim()) { setWizardNote("Сначала вставьте API-ключ. Он сохранится под защитой Windows DPAPI и не будет показываться в интерфейсе."); return; }
+    setWizardBusy("cloud"); setWizardNote(null); setError(null);
+    try {
+      const existing = providers.find((item) => item.kind === "openai_compatible" && item.base_url === preset.base_url);
+      const draft = {
+        id: existing?.id ?? null, name: preset.name, mode: "cloud" as const, kind: "openai_compatible" as const,
+        base_url: preset.base_url, default_model: cloudModel.trim() || preset.model,
+        api_key: cloudKey.trim(), enabled: false,
+      };
+      const saved = await invoke<Provider>("p1_save_provider", { input: draft });
+      await refreshProviders();
+      try {
+        await invoke<string>("p1_test_provider", { id: saved.id });
+        await invoke<Provider>("p1_save_provider", { input: { ...draft, id: saved.id, enabled: true } });
+        await refreshProviders();
+        setNewMode("cloud"); setProviderId(saved.id); setCloudKey("");
+        setNotice(`${preset.name} подключён. Ключ сохранён под защитой Windows DPAPI — можно писать в чат.`);
+      } catch (reason) {
+        setWizardNote(`${preset.name}: ключ сохранён, но проверка не прошла. Проверьте ключ и доступ в интернет и нажмите кнопку ещё раз. Подробности: ${String(reason)}`);
+      }
+    } catch (reason) { setError(String(reason)); }
+    finally { setWizardBusy(null); }
+  }
+
+  async function copyText(id: string, text: string) {
+    let ok = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch { ok = false; }
+    if (!ok) {
+      try {
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(area);
+      } catch { ok = false; }
+    }
+    if (ok) {
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((current) => (current === id ? null : current)), 1800);
+    } else {
+      setError("Не удалось скопировать текст в буфер обмена");
+    }
+  }
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand"><span className="brand-mark">U</span><div><strong>UAW</strong><small>Universal AI Workstation</small></div></div>
-        <button className="primary wide" onClick={() => void createConversation()} disabled={busyAction === "create"}>＋ Новый диалог</button>
-        <div className="mode-switch" aria-label="Режим нового диалога">
-          <button className={newMode === "local" ? "active" : ""} onClick={() => switchMode("local")}>Local</button>
-          <button className={newMode === "cloud" ? "active" : ""} onClick={() => switchMode("cloud")}>Cloud</button>
-        </div>
-        <div className="sidebar-label">Диалоги</div>
-        <div className="conversation-list">
-          {conversations.length === 0 ? <p className="muted">История появится после первого сообщения.</p> : conversations.map((item) => (
-            <div key={item.id} className={`conversation ${selectedId === item.id ? "selected" : ""}`}>
-              <button className="conversation-main" onClick={() => void selectConversation(item.id)}>
-                <span className="conversation-title">{item.title}</span>
-                <span className="conversation-meta"><b>{item.mode}</b> · {item.model}</span>
-              </button>
-              <button className="icon-button" title="Удалить диалог" onClick={() => void deleteConversation(item.id)}>×</button>
+        {hasEnabledProvider ? (
+          <>
+            <button className="primary wide" onClick={() => void createConversation()} disabled={busyAction === "create"}>＋ Новый диалог</button>
+            <div className="mode-switch" aria-label="Режим нового диалога">
+              <button className={newMode === "local" ? "active" : ""} onClick={() => switchMode("local")}>Local</button>
+              <button className={newMode === "cloud" ? "active" : ""} onClick={() => switchMode("cloud")}>Cloud</button>
             </div>
-          ))}
-        </div>
+          </>
+        ) : null}
+        {hasEnabledProvider || conversations.length > 0 ? (
+          <>
+            <div className="sidebar-label">Диалоги</div>
+            <div className="conversation-list">
+              {conversations.length === 0 ? <p className="muted">История появится после первого сообщения.</p> : conversations.map((item) => (
+                <div key={item.id} className={`conversation ${selectedId === item.id ? "selected" : ""}`}>
+                  <button className="conversation-main" onClick={() => void selectConversation(item.id)}>
+                    <span className="conversation-title">{item.title}</span>
+                    <span className="conversation-meta"><b>{item.mode}</b> · {item.model}</span>
+                  </button>
+                  <button className="icon-button" title="Удалить диалог" onClick={() => void deleteConversation(item.id)}>×</button>
+                </div>
+              ))}
+            </div>
+          </>
+        ) : <div className="sidebar-spacer" />}
         <nav className="sidebar-nav">
-          <button className={view === "chat" ? "active" : ""} onClick={() => setView("chat")}>Чат</button>
-          <button className={view === "providers" ? "active" : ""} onClick={() => setView("providers")}>Провайдеры</button>
-          <button className={view === "settings" ? "active" : ""} onClick={() => setView("settings")}>Настройки</button>
-          <button className={view === "tools" ? "active" : ""} onClick={() => setView("tools")}>Инструменты</button>
-          <button className={view === "documents" ? "active" : ""} onClick={() => setView("documents")}>Документы</button>
-          <button className={view === "setup" ? "active" : ""} onClick={() => setView("setup")}>Setup Center</button>
+          <button className={view === "chat" ? "active" : ""} onClick={() => setView("chat")}>💬 Чат</button>
+          <button className={view === "providers" ? "active" : ""} onClick={() => setView("providers")}>🔌 Подключение и модели</button>
+          <button className={view === "settings" ? "active" : ""} onClick={() => setView("settings")}>⚙ Настройки</button>
+          {advanced ? (
+            <>
+              <button className={view === "tools" ? "active" : ""} onClick={() => setView("tools")}>🧰 Инструменты и MCP</button>
+              <button className={view === "documents" ? "active" : ""} onClick={() => setView("documents")}>📄 Документы</button>
+              <button className={view === "setup" ? "active" : ""} onClick={() => setView("setup")}>🖥 Оборудование и движки</button>
+            </>
+          ) : null}
         </nav>
+        <div className="sidebar-footer">
+          <button className="sidebar-foot-btn support" onClick={() => setOverlay("support")}>♥ Поддержать проект</button>
+          <button className="sidebar-foot-btn" onClick={() => setOverlay("about")}>ⓘ О программе</button>
+          <label className="switch-row">
+            <input
+              type="checkbox"
+              checked={advanced}
+              onChange={(event) => {
+                setAdvanced(event.target.checked);
+                if (!event.target.checked && !["chat", "providers", "settings"].includes(view)) setView("chat");
+              }}
+            />
+            Расширенный режим
+          </label>
+        </div>
       </aside>
 
       <section className="workspace">
         <header className="topbar">
-          <div><span className="topbar-label">Рабочее пространство</span><h1>{view === "chat" ? active?.title ?? "Новый диалог" : view === "providers" ? "Провайдеры и модели" : view === "tools" ? "Tool Gateway и проекты" : view === "documents" ? "Документы и таблицы" : view === "setup" ? "Setup Center и оборудование" : "Настройки генерации"}</h1></div>
+          <div><span className="topbar-label">Рабочее пространство</span><h1>{view === "chat" ? (!hasEnabledProvider ? "Подключение ИИ" : active?.title ?? "Новый диалог") : view === "providers" ? "Подключение и модели" : view === "tools" ? "Инструменты и MCP" : view === "documents" ? "Документы и таблицы" : view === "setup" ? "Оборудование и движки" : "Настройки"}</h1></div>
           <div className="top-actions">
             {active ? <span className={`badge ${active.mode}`}>{active.mode === "local" ? "LOCAL ONLY" : "CLOUD"}</span> : null}
             <button className="ghost" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "☀ Светлая" : "☾ Тёмная"}</button>
@@ -714,7 +849,46 @@ function App() {
         {error ? <div className="alert error" role="alert"><strong>Ошибка</strong><span>{error}</span><button onClick={() => setError(null)}>×</button></div> : null}
         {notice ? <div className="alert success"><span>{notice}</span><button onClick={() => setNotice(null)}>×</button></div> : null}
 
-        {view === "chat" ? (
+        {view === "chat" && !hasEnabledProvider ? (
+          <div className="page-scroll welcome">
+            <div className="welcome-hero">
+              <span className="brand-mark large">U</span>
+              <h2>Добро пожаловать в UAW</h2>
+              <p>Осталось подключить искусственный интеллект. Выберите бесплатный локальный вариант или облачную модель — всё настроится за пару кликов.</p>
+            </div>
+            <div className="wizard-grid">
+              <article className="wizard-card">
+                <span className="wizard-emoji">🖥️</span>
+                <h3>Локальный ИИ — бесплатно</h3>
+                <p>Модели работают на вашем компьютере. Данные никуда не уходят, интернет не нужен.</p>
+                <button className="primary wide" onClick={() => void connectOllama()} disabled={wizardBusy === "ollama"}>
+                  {wizardBusy === "ollama" ? "Проверяем Ollama…" : "Подключить Ollama"}
+                </button>
+                <p className="wizard-hint">Кнопка сама найдёт запущенную Ollama на этом компьютере и выберет установленную модель. Если Ollama ещё нет — скачайте её с <a href="https://ollama.com/download" target="_blank" rel="noreferrer">ollama.com/download</a> и повторите.</p>
+              </article>
+              <article className="wizard-card">
+                <span className="wizard-emoji">☁️</span>
+                <h3>Облачные модели</h3>
+                <p>Самые сильные модели через API. Понадобится ключ выбранного сервиса; оплата — напрямую провайдеру.</p>
+                <div className="preset-row">
+                  {Object.entries(CLOUD_PRESETS).map(([id, item]) => (
+                    <button key={id} type="button" className={cloudPreset === id ? "chip active" : "chip"} onClick={() => { setCloudPreset(id); setCloudModel(""); }}>{item.name}</button>
+                  ))}
+                </div>
+                <label>API-ключ<input type="password" autoComplete="off" placeholder="Вставьте ключ…" value={cloudKey} onChange={(event) => setCloudKey(event.target.value)} /></label>
+                <label>Модель<input value={cloudModel} placeholder={CLOUD_PRESETS[cloudPreset].model} onChange={(event) => setCloudModel(event.target.value)} /></label>
+                <button className="primary wide" onClick={() => void connectCloud()} disabled={wizardBusy === "cloud"}>
+                  {wizardBusy === "cloud" ? "Подключаем…" : `Подключить ${CLOUD_PRESETS[cloudPreset].name}`}
+                </button>
+                <p className="wizard-hint">Ключ хранится только на этом компьютере под защитой Windows DPAPI. Где взять ключ: <a href={CLOUD_PRESETS[cloudPreset].keyUrl} target="_blank" rel="noreferrer">{CLOUD_PRESETS[cloudPreset].keyUrl.replace("https://", "")}</a>.</p>
+              </article>
+            </div>
+            {wizardNote ? <div className="wizard-note">{wizardNote}</div> : null}
+            <p className="wizard-foot">Подробную настройку можно открыть в разделе «Подключение и модели».</p>
+          </div>
+        ) : null}
+
+        {view === "chat" && hasEnabledProvider ? (
           <>
             <div className="chat-toolbar">
               <div className="segmented">
@@ -960,6 +1134,44 @@ function App() {
           </div>
         ) : null}
       </section>
+
+      {overlay === "support" ? (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setOverlay(null)}>
+          <div className="modal" onClick={(event) => event.stopPropagation()}>
+            <button className="icon-button modal-close" aria-label="Закрыть" onClick={() => setOverlay(null)}>×</button>
+            <h2>{SUPPORT.title}</h2>
+            <p>{SUPPORT.intro}</p>
+            <div className="support-grid">
+              {SUPPORT.methods.map((method) => (
+                <article className="support-card" key={method.id}>
+                  <strong>{method.title}</strong>
+                  {method.details ? (
+                    <>
+                      <code>{method.details}</code>
+                      <button className="secondary" onClick={() => void copyText(method.id, method.details)}>{copiedId === method.id ? "Скопировано" : "Скопировать"}</button>
+                    </>
+                  ) : <span className="muted">{method.hint ?? "Реквизиты пока не указаны"}</span>}
+                  {method.details && method.hint ? <small>{method.hint}</small> : null}
+                </article>
+              ))}
+            </div>
+            <p className="muted">{APP_INFO.pricing}</p>
+          </div>
+        </div>
+      ) : null}
+
+      {overlay === "about" ? (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setOverlay(null)}>
+          <div className="modal" onClick={(event) => event.stopPropagation()}>
+            <button className="icon-button modal-close" aria-label="Закрыть" onClick={() => setOverlay(null)}>×</button>
+            <div className="about-head"><span className="brand-mark large">U</span><div><h2>{APP_INFO.name}</h2><p className="muted">{APP_INFO.fullName} · версия {APP_INFO.version}</p></div></div>
+            <p>{APP_INFO.description}</p>
+            <div className="about-box"><strong>Стоимость</strong><p>{APP_INFO.pricing}</p></div>
+            <div className="about-box"><strong>Контакты</strong><div className="contact-list">{APP_INFO.contacts.map((contact) => <span key={contact.label}>{contact.label}: {contact.href ? <a href={contact.href}>{contact.value}</a> : contact.value}</span>)}</div></div>
+            <p className="muted">Все диалоги и настройки хранятся локально. Сообщения уходят только выбранному вами провайдеру.</p>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
