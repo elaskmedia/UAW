@@ -29,9 +29,9 @@ export const SUPPORT = {
     // Чтобы включить способ поддержки, впишите реквизиты в details.
     // Пустое поле оставляет плашку с нейтральной подсказкой.
     { id: "contact", title: "Написать автору", details: "e1askphoto@yandex.ru", hint: "Вопросы, отзывы и предложения" },
-    { id: "card", title: "Перевод на карту", details: "", hint: "Реквизиты пока не указаны" },
-    { id: "sbp", title: "СБП по номеру телефона", details: "", hint: "Реквизиты пока не указаны" },
-    { id: "crypto", title: "USDT (TRC-20)", details: "", hint: "Адрес кошелька пока не указан" },
+    { id: "card", title: "Перевод на карту", details: "", hint: "" },
+    { id: "sbp", title: "СБП по номеру телефона", details: "", hint: "" },
+    { id: "crypto", title: "USDT (TRC-20)", details: "", hint: "" },
   ] as SupportMethod[],
 };
 

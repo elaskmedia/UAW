@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Icon } from "./Icon";
+import { useI18n, type Translate } from "./i18n";
 
 export type SystemLoadSample = {
   sampled_at_unix_ms: number;
@@ -16,11 +17,11 @@ export type SystemLoadSample = {
   active_generations: number;
 };
 
-type MonitorContext = { sample: SystemLoadSample | null; history: SystemLoadSample[] };
+type MonitorContext = { sample: SystemLoadSample | null; history: SystemLoadSample[]; t: Translate; localeTag: string };
 export type MonitorWidget = {
   id: string;
-  title: string;
-  description: string;
+  titleKey: string;
+  descriptionKey: string;
   defaultEnabled: boolean;
   render: (context: MonitorContext) => ReactNode;
 };
@@ -31,15 +32,15 @@ const POLL_INTERVAL_MS = 2000;
 
 const clampPercent = (value: number | null | undefined) => value == null ? null : Math.max(0, Math.min(100, value));
 const usagePercent = (used: number | null, total: number | null) => used == null || !total ? null : clampPercent((used / total) * 100);
-const gibibytes = (bytes: number | null) => bytes == null ? "нет данных" : (bytes / 1073741824).toFixed(1) + " ГиБ";
-const clockText = (unixMs: number) => new Date(unixMs).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-function uptimeText(seconds: number) {
+const gibibytes = (bytes: number | null, t: Translate) => bytes == null ? t("common.noData") : (bytes / 1073741824).toFixed(1) + " " + t("unit.gib");
+const clockText = (unixMs: number, localeTag: string) => new Date(unixMs).toLocaleTimeString(localeTag, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+function uptimeText(seconds: number, t: Translate) {
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor((seconds % 86400) / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
-  if (days > 0) return days + " д " + hours + " ч";
-  if (hours > 0) return hours + " ч " + minutes + " мин";
-  return minutes + " мин";
+  if (days > 0) return t("time.daysShort", { n: days }) + t("time.hoursShort", { n: hours }).trim();
+  if (hours > 0) return t("time.hoursShort", { n: hours }) + t("time.minutesShort", { n: minutes });
+  return t("time.minutesShort", { n: minutes });
 }
 
 function sparklinePath(values: Array<number | null>, width: number, height: number) {
@@ -56,13 +57,13 @@ function sparklinePath(values: Array<number | null>, width: number, height: numb
   return d.trim();
 }
 
-function MetricCard({ label, value, hint, percent, icon }: { label: string; value: string; hint: string; percent: number | null; icon: "cpu" | "memory" | "disk" }) {
+function MetricCard({ label, value, hint, percent, icon, ariaLabel }: { label: string; value: string; hint: string; percent: number | null; icon: "cpu" | "memory" | "disk"; ariaLabel: string }) {
   const safe = percent == null ? null : Math.max(0, Math.min(100, percent));
   return (
     <article className="metric-card">
       <div className="metric-head"><span>{label}</span><span className={"metric-icon " + icon}><Icon name="monitor" size={16} /></span></div>
       <div className="metric-value">{value}</div>
-      <div className="metric-track" aria-label={label + ": " + (safe == null ? "нет данных" : Math.round(safe) + "%")}>
+      <div className="metric-track" aria-label={ariaLabel}>
         <span style={{ width: safe == null ? "0%" : Math.max(2, safe) + "%" }} />
       </div>
       <p>{hint}</p>
@@ -73,29 +74,32 @@ function MetricCard({ label, value, hint, percent, icon }: { label: string; valu
 export const MONITOR_WIDGETS: MonitorWidget[] = [
   {
     id: "metrics",
-    title: "Основные показатели",
-    description: "Карточки процессора, оперативной памяти и накопителя",
+    titleKey: "monitor.widgetMetrics",
+    descriptionKey: "monitor.widgetMetricsDesc",
     defaultEnabled: true,
-    render: ({ sample }) => {
+    render: ({ sample, t }) => {
       const cpu = clampPercent(sample?.cpu_percent);
       const ram = usagePercent(sample?.ram_used_bytes ?? null, sample?.ram_total_bytes ?? null);
       const diskUsed = sample?.storage_total_bytes != null && sample.storage_free_bytes != null ? sample.storage_total_bytes - sample.storage_free_bytes : null;
       const disk = usagePercent(diskUsed, sample?.storage_total_bytes ?? null);
+      const cpuValue = cpu == null ? t("monitor.measuring") : Math.round(cpu) + "%";
+      const ramValue = ram == null ? t("common.noData") : Math.round(ram) + "%";
+      const diskValue = disk == null ? t("common.noData") : Math.round(disk) + "%";
       return (
         <div className="metric-grid">
-          <MetricCard label="Процессор" value={cpu == null ? "Измеряем…" : Math.round(cpu) + "%"} hint={(sample?.logical_cores ?? "—") + " логических потоков"} percent={cpu} icon="cpu" />
-          <MetricCard label="Оперативная память" value={ram == null ? "Нет данных" : Math.round(ram) + "%"} hint={sample ? "Занято " + gibibytes(sample.ram_used_bytes) + " из " + gibibytes(sample.ram_total_bytes) : "Ожидаем первый замер"} percent={ram} icon="memory" />
-          <MetricCard label="Накопитель UAW" value={disk == null ? "Нет данных" : Math.round(disk) + "%"} hint={sample ? "Свободно " + gibibytes(sample.storage_free_bytes) + " из " + gibibytes(sample.storage_total_bytes) : "Ожидаем первый замер"} percent={disk} icon="disk" />
+          <MetricCard label={t("monitor.cpu")} value={cpuValue} hint={t("monitor.logicalThreads", { count: sample?.logical_cores ?? "—" })} percent={cpu} icon="cpu" ariaLabel={t("monitor.cardAria", { label: t("monitor.cpu"), value: cpuValue })} />
+          <MetricCard label={t("monitor.ram")} value={ramValue} hint={sample ? t("monitor.ramValueHint", { used: gibibytes(sample.ram_used_bytes, t), total: gibibytes(sample.ram_total_bytes, t) }) : t("monitor.awaitingSample")} percent={ram} icon="memory" ariaLabel={t("monitor.cardAria", { label: t("monitor.ram"), value: ramValue })} />
+          <MetricCard label={t("monitor.disk")} value={diskValue} hint={sample ? t("monitor.diskHint", { free: gibibytes(sample.storage_free_bytes, t), total: gibibytes(sample.storage_total_bytes, t) }) : t("monitor.awaitingSample")} percent={disk} icon="disk" ariaLabel={t("monitor.cardAria", { label: t("monitor.disk"), value: diskValue })} />
         </div>
       );
     },
   },
   {
     id: "chart",
-    title: "Динамика за минуту",
-    description: "График нагрузки процессора и занятой оперативной памяти",
+    titleKey: "monitor.widgetChart",
+    descriptionKey: "monitor.widgetChartDesc",
     defaultEnabled: true,
-    render: ({ history }) => {
+    render: ({ history, t }) => {
       const cpuValues = history.map((item) => clampPercent(item.cpu_percent));
       const ramValues = history.map((item) => usagePercent(item.ram_used_bytes, item.ram_total_bytes));
       const cpuLatest = [...cpuValues].reverse().find((value) => value != null);
@@ -104,11 +108,11 @@ export const MONITOR_WIDGETS: MonitorWidget[] = [
       return (
         <article className="monitor-card chart-card">
           <div className="monitor-card-head">
-            <div><h3>Динамика за минуту</h3><p>Локальные измерения каждые 2 секунды</p></div>
-            <div className="chart-legend"><span className="cpu"><i />CPU {cpuLatest == null ? "—" : Math.round(cpuLatest) + "%"}</span><span className="ram"><i />RAM {ramLatest == null ? "—" : Math.round(ramLatest) + "%"}</span></div>
+            <div><h3>{t("monitor.chartTitle")}</h3><p>{t("monitor.chartSubtitle")}</p></div>
+            <div className="chart-legend"><span className="cpu"><i />{t("monitor.legendCpu", { value: cpuLatest == null ? "—" : Math.round(cpuLatest) + "%" })}</span><span className="ram"><i />{t("monitor.legendRam", { value: ramLatest == null ? "—" : Math.round(ramLatest) + "%" })}</span></div>
           </div>
           {hasData ? (
-            <div className="chart-wrap" aria-label="График нагрузки процессора и памяти">
+            <div className="chart-wrap" aria-label={t("monitor.chartAria")}>
               <div className="chart-guides"><span>100%</span><span>50%</span><span>0%</span></div>
               <svg viewBox="0 0 600 140" preserveAspectRatio="none" role="img">
                 <line x1="0" y1="0" x2="600" y2="0" /><line x1="0" y1="70" x2="600" y2="70" /><line x1="0" y1="140" x2="600" y2="140" />
@@ -116,23 +120,23 @@ export const MONITOR_WIDGETS: MonitorWidget[] = [
                 <path className="spark-cpu" d={sparklinePath(cpuValues, 600, 140)} />
               </svg>
             </div>
-          ) : <div className="chart-empty">Собираем первые показатели…</div>}
+          ) : <div className="chart-empty">{t("monitor.collecting")}</div>}
         </article>
       );
     },
   },
   {
     id: "runtime",
-    title: "Локальный режим",
-    description: "Ollama, активные генерации и время работы компьютера",
+    titleKey: "monitor.widgetRuntime",
+    descriptionKey: "monitor.widgetRuntimeDesc",
     defaultEnabled: true,
-    render: ({ sample }) => (
+    render: ({ sample, t, localeTag }) => (
       <article className="monitor-card runtime-card">
-        <div className="monitor-card-head"><div><h3>Локальный режим</h3><p>Состояние среды без обращения к облаку</p></div><span className={"status-pill " + (sample?.ollama_running ? "online" : "")}>{sample?.ollama_running ? "Ollama работает" : "Ollama не запущена"}</span></div>
+        <div className="monitor-card-head"><div><h3>{t("monitor.localTitle")}</h3><p>{t("monitor.localSubtitle")}</p></div><span className={"status-pill " + (sample?.ollama_running ? "online" : "")}>{sample?.ollama_running ? t("monitor.ollamaRunning") : t("monitor.ollamaStopped")}</span></div>
         <div className="runtime-grid">
-          <div><span>Активные генерации</span><strong>{sample?.active_generations ?? 0}</strong><small>Диалоги, которые сейчас отвечают</small></div>
-          <div><span>Время работы</span><strong>{sample ? uptimeText(sample.uptime_seconds) : "—"}</strong><small>С момента включения компьютера</small></div>
-          <div><span>Последний замер</span><strong>{sample ? clockText(sample.sampled_at_unix_ms) : "—"}</strong><small>Данные остаются на этом устройстве</small></div>
+          <div><span>{t("monitor.activeGenerations")}</span><strong>{sample?.active_generations ?? 0}</strong><small>{t("monitor.activeGenerationsHint")}</small></div>
+          <div><span>{t("monitor.uptime")}</span><strong>{sample ? uptimeText(sample.uptime_seconds, t) : "—"}</strong><small>{t("monitor.uptimeHint")}</small></div>
+          <div><span>{t("monitor.lastSample")}</span><strong>{sample ? clockText(sample.sampled_at_unix_ms, localeTag) : "—"}</strong><small>{t("monitor.lastSampleHint")}</small></div>
         </div>
       </article>
     ),
@@ -148,6 +152,7 @@ function initialWidgets() {
 }
 
 export function SystemMonitor() {
+  const { t, localeTag } = useI18n();
   const [sample, setSample] = useState<SystemLoadSample | null>(null);
   const [history, setHistory] = useState<SystemLoadSample[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -187,30 +192,29 @@ export function SystemMonitor() {
   return (
     <div className="page-scroll monitor-page">
       <div className="section-heading monitor-heading">
-        <p>Показатели обновляются локально каждые 2 секунды. Вкладку можно расширять новыми карточками через общий реестр виджетов.</p>
-        <button className="secondary" onClick={() => setConfigOpen((open) => !open)}>Настроить виджеты</button>
+        <p>{t("monitor.subtitle")}</p>
+        <button className="secondary" onClick={() => setConfigOpen((open) => !open)}>{t("monitor.configure")}</button>
       </div>
       {configOpen ? (
         <div className="monitor-config">
-          <div><strong>Видимость разделов</strong><p>Скрытые разделы продолжат учитываться в замерах, но не будут занимать экран.</p></div>
+          <div><strong>{t("monitor.configTitle")}</strong><p>{t("monitor.configText")}</p></div>
           <div className="monitor-config-list">
             {MONITOR_WIDGETS.map((widget) => (
               <label key={widget.id} className="monitor-toggle">
                 <input type="checkbox" checked={enabled.has(widget.id)} onChange={() => toggle(widget.id)} />
-                <span><strong>{widget.title}</strong><small>{widget.description}</small></span>
+                <span><strong>{t(widget.titleKey)}</strong><small>{t(widget.descriptionKey)}</small></span>
               </label>
             ))}
           </div>
         </div>
       ) : null}
-      {error ? <div className="alert error monitor-alert"><strong>Мониторинг недоступен</strong><span>{error}</span></div> : null}
+      {error ? <div className="alert error monitor-alert"><strong>{t("monitor.unavailableTitle")}</strong><span>{error}</span></div> : null}
       {activeWidgets.length ? <div className="monitor-widgets">
         {activeWidgets.map((widget) => (
-          <section className="monitor-widget" key={widget.id} data-widget={widget.id}>{widget.render({ sample, history })}</section>
+          <section className="monitor-widget" key={widget.id} data-widget={widget.id}>{widget.render({ sample, history, t, localeTag })}</section>
         ))}
-      </div> : <div className="panel monitor-empty"><h3>Все разделы скрыты</h3><p>Откройте «Настроить виджеты» и включите нужные карточки.</p></div>}
-      <p className="monitor-footnote">CPU рассчитывается по разнице системных счётчиков Windows. Память и свободное место читаются напрямую. Нагрузка GPU появится отдельным расширением, когда будет доступен надёжный локальный источник для всех видеокарт.</p>
+      </div> : <div className="panel monitor-empty"><h3>{t("monitor.emptyTitle")}</h3><p>{t("monitor.emptyText")}</p></div>}
+      <p className="monitor-footnote">{t("monitor.footnote")}</p>
     </div>
   );
 }
-

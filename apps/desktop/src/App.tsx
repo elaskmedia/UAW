@@ -4,6 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { APP_INFO, SUPPORT } from "./branding";
 import { Icon } from "./Icon";
 import { SystemMonitor } from "./SystemMonitor";
+import { LANGUAGES, useI18n } from "./i18n";
+import uawLogo from "./assets/uaw-logo.png";
 
 type Mode = "local" | "cloud";
 type ProviderKind = "ollama" | "openai_compatible";
@@ -14,7 +16,6 @@ type ComponentVariant = { id: string; label: string; url: string; sha256: string
 type ComponentSpec = { id: string; name: string; description: string; version: string; homepage: string; note: string; variants: ComponentVariant[] };
 type ComponentInstallResult = { id: string; version: string; path: string; executable: string | null; already_installed: boolean; bytes: number };
 
-const formatSize = (bytes: number) => (bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(1)} ГБ` : `${Math.round(bytes / 1048576)} МБ`);
 const progressPercent = (value: InstallProgress | null) => (value && value.total ? Math.min(100, Math.round((value.downloaded / value.total) * 100)) : 0);
 
 type Provider = {
@@ -148,9 +149,6 @@ const TEXT_EXTENSIONS = new Set([
   "html", "htm", "css", "js", "jsx", "ts", "tsx", "py", "rs", "toml", "ini", "sql",
 ]);
 
-const gibibytes = (bytes: number | null) =>
-  bytes === null ? "недоступно" : `${(bytes / 1024 / 1024 / 1024).toFixed(1)} ГиБ`;
-
 const CLOUD_PRESETS: Record<string, { name: string; base_url: string; model: string; keyUrl: string }> = {
   openai: { name: "OpenAI", base_url: "https://api.openai.com/v1", model: "gpt-4.1-mini", keyUrl: "https://platform.openai.com/api-keys" },
   openrouter: { name: "OpenRouter", base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", keyUrl: "https://openrouter.ai/keys" },
@@ -158,33 +156,20 @@ const CLOUD_PRESETS: Record<string, { name: string; base_url: string; model: str
   groq: { name: "Groq", base_url: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", keyUrl: "https://console.groq.com/keys" },
 };
 
-const hardwareStatusLabel: Record<DataStatus, string> = {
-  available: "достоверно",
-  partial: "частично",
-  unavailable: "недоступно",
-};
-
-const gpuKindLabel = (kind: "integrated" | "discrete" | "software" | "unknown") => ({
-  integrated: "Integrated · интегрированная",
-  discrete: "Discrete · дискретная",
-  software: "Software · программный",
-  unknown: "Unknown · тип не определён",
-})[kind];
-
-const hardwareProfileLabel: Record<HardwareProfile, string> = {
-  lite: "Lite · минимальный расход",
-  balanced: "Balanced · баланс",
-  performance: "Performance · максимум",
-  advanced: "Advanced · ручная настройка",
-};
-
-const adviceBasisLabel: Record<HardwareProfileAdvice["basis"], string> = {
-  measured: "по полным измерениям",
-  partial: "по частичным измерениям",
-  insufficient: "недостаточно данных",
-};
-
 function App() {
+  const { t, locale, setLocale, language, localeTag } = useI18n();
+  const formatSize = (bytes: number) => (bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(1)} ${t("unit.gb")}` : `${Math.round(bytes / 1048576)} ${t("unit.mb")}`);
+  const gibibytes = (bytes: number | null) => bytes === null ? t("common.unavailable") : `${(bytes / 1024 / 1024 / 1024).toFixed(1)} ${t("unit.gib")}`;
+  const hardwareStatusLabel: Record<DataStatus, string> = {
+    available: t("status.available"), partial: t("status.partial"), unavailable: t("status.unavailable"),
+  };
+  const gpuKindLabel = (kind: "integrated" | "discrete" | "software" | "unknown") => t(`hw.gpu${kind[0].toUpperCase()}${kind.slice(1)}`);
+  const hardwareProfileLabel: Record<HardwareProfile, string> = {
+    lite: t("profile.lite"), balanced: t("profile.balanced"), performance: t("profile.performance"), advanced: t("profile.advanced"),
+  };
+  const adviceBasisLabel: Record<HardwareProfileAdvice["basis"], string> = {
+    measured: t("basis.measured"), partial: t("basis.partial"), insufficient: t("basis.insufficient"),
+  };
   const [view, setView] = useState<View>("chat");
   const [theme, setTheme] = useState(() => localStorage.getItem("uaw-theme") ?? "dark");
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -216,7 +201,7 @@ function App() {
   const [pendingTool, setPendingTool] = useState<ToolOutcome | null>(null);
   const [documents, setDocuments] = useState<DocumentInfo[]>([]);
   const [documentPath, setDocumentPath] = useState("report.docx");
-  const [documentTitle, setDocumentTitle] = useState("Документ UAW");
+  const [documentTitle, setDocumentTitle] = useState(() => t("docs.defaultTitle"));
   const [documentText, setDocumentText] = useState("");
   const [openedDocument, setOpenedDocument] = useState<DocumentContent | null>(null);
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
@@ -374,7 +359,7 @@ function App() {
     const chosen = providers.find((item) => item.id === providerId && item.enabled && item.mode === newMode)
       ?? providers.find((item) => item.enabled && item.mode === newMode);
     if (!chosen) {
-      setError(`Нет включённого провайдера для режима ${newMode === "local" ? "Local" : "Cloud"}. Добавьте его в настройках.`);
+      setError(t("msg.noProviderForMode", { mode: newMode === "local" ? "Local" : "Cloud" }));
       setView("providers");
       setProviderForm(emptyProvider(newMode));
       return null;
@@ -383,7 +368,7 @@ function App() {
     try {
       const created = await invoke<Conversation>("p1_create_conversation", {
         input: {
-          title: "Новый диалог", mode: newMode, provider_id: chosen.id, model: chosen.default_model,
+          title: t("view.newDialog"), mode: newMode, provider_id: chosen.id, model: chosen.default_model,
           system_prompt: "", temperature: globalGeneration.temperature, max_tokens: globalGeneration.max_tokens,
         },
       });
@@ -399,7 +384,7 @@ function App() {
   }
 
   async function deleteConversation(id: number) {
-    if (!window.confirm("Удалить диалог и всю его историю?")) return;
+    if (!window.confirm(t("sidebar.deleteDialog"))) return;
     try {
       await invoke("p1_delete_conversation", { id });
       const list = await refreshConversations();
@@ -422,7 +407,7 @@ function App() {
         },
       });
       setConversations((items) => items.map((item) => item.id === updated.id ? updated : item));
-      setNotice("Параметры диалога сохранены");
+      setNotice(t("msg.dialogParamsSaved"));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
@@ -434,11 +419,11 @@ function App() {
     for (const file of Array.from(files)) {
       const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
       if (!TEXT_EXTENSIONS.has(extension)) {
-        setError(`Файл ${file.name} пока не поддерживается в чате. На этом этапе принимаются текстовые форматы.`);
+        setError(t("msg.fileUnsupported", { file: file.name }));
         continue;
       }
-      if (file.size > 250_000) { setError(`Файл ${file.name} превышает 250 КБ.`); continue; }
-      if (next.length >= 8) { setError("Можно приложить не более 8 файлов."); break; }
+      if (file.size > 250_000) { setError(t("msg.fileTooLarge", { file: file.name })); continue; }
+      if (next.length >= 8) { setError(t("msg.maxFiles")); break; }
       next.push({ name: file.name, text: await file.text() });
     }
     setAttachments(next);
@@ -497,7 +482,7 @@ function App() {
       await refreshProviders();
       setNewMode(chosen.mode); setProviderId(chosen.id);
       setProviderForm(emptyProvider(providerForm.mode));
-      setNotice("Провайдер сохранён. API-ключ зашифрован Windows DPAPI и не возвращается в интерфейс.");
+      setNotice(t("msg.providerSaved"));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
@@ -514,13 +499,13 @@ function App() {
     try {
       const models = await invoke<string[]>("p1_available_models", { id });
       setModelsByProvider((current) => ({ ...current, [id]: models }));
-      setNotice(models.length ? `Загружено моделей: ${models.length}` : "Провайдер не сообщил доступные модели");
+      setNotice(models.length ? t("msg.modelsLoaded", { count: models.length }) : t("msg.noModels"));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
 
   async function deleteProvider(id: number) {
-    if (!window.confirm("Удалить провайдера? Диалоги останутся, но потребуют выбора другого провайдера.")) return;
+    if (!window.confirm(t("msg.deleteProvider"))) return;
     try { await invoke("p1_delete_provider", { id }); await refreshProviders(); }
     catch (reason) { setError(String(reason)); }
   }
@@ -528,7 +513,7 @@ function App() {
   async function saveGenerationSettings() {
     try {
       const saved = await invoke<GenerationSettings>("p1_save_generation_settings", { settings: globalGeneration });
-      setGlobalGeneration(saved); setNotice("Настройки генерации сохранены");
+      setGlobalGeneration(saved); setNotice(t("msg.generationSaved"));
     } catch (reason) { setError(String(reason)); }
   }
 
@@ -564,7 +549,7 @@ function App() {
       });
       setOpenedDocument(created);
       setDocuments(await invoke<DocumentInfo[]>("p3_list_documents"));
-      setNotice(`Документ создан: ${created.path}`);
+      setNotice(t("msg.docCreated", { path: created.path }));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
@@ -580,13 +565,13 @@ function App() {
 
   async function convertDocument() {
     if (!openedDocument) return;
-    const destination = window.prompt("Новый путь с расширением (docx, odt, xlsx, ods, pptx, odp, pdf, txt, md, csv):", "converted.docx");
+    const destination = window.prompt(t("msg.convertPrompt"), "converted.docx");
     if (!destination) return;
     setBusyAction("document-convert"); setError(null);
     try {
       const converted = await invoke<DocumentContent>("p3_convert_document", { input: { source: openedDocument.path, destination } });
       setOpenedDocument(converted); setDocuments(await invoke<DocumentInfo[]>("p3_list_documents"));
-      setNotice(`Экспортировано: ${converted.path}`);
+      setNotice(t("msg.exported", { path: converted.path }));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
@@ -596,7 +581,7 @@ function App() {
     try {
       await invoke("p2_save_mcp", { input: { name: mcpName, command: mcpCommand, args: mcpArgs.split(/\s+/).filter(Boolean), enabled: true } });
       setMcpServers(await invoke<McpServer[]>("p2_list_mcp")); setMcpName(""); setMcpCommand(""); setMcpArgs("");
-      setNotice("MCP-сервер сохранён");
+      setNotice(t("msg.mcpSaved"));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
@@ -611,7 +596,7 @@ function App() {
   async function cancelMcp(id: number) {
     try {
       const cancelled = await invoke<number>("p2_cancel_mcp", { serverId: id });
-      setMcpResult(`Отмена запрошена для активных операций: ${cancelled}`);
+      setMcpResult(t("msg.cancelledOperations", { count: cancelled }));
     } catch (reason) { setError(String(reason)); }
   }
 
@@ -620,7 +605,7 @@ function App() {
     setBusyAction("task-create"); setError(null);
     try {
       await invoke<AgentTask>("p2_create_task", { input: { goal: taskGoal, mode: newMode, providerId: providerId } });
-      setTasks(await invoke<AgentTask[]>("p2_list_tasks")); setTaskGoal(""); setNotice("Задача создана и передана планировщику; её можно отменить во время планирования");
+      setTasks(await invoke<AgentTask[]>("p2_list_tasks")); setTaskGoal(""); setNotice(t("msg.taskCreated"));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
@@ -664,7 +649,7 @@ function App() {
       const profile = hardwareProfileChoice === "auto" ? null : hardwareProfileChoice;
       await invoke("p4_save_hardware_profile", { profile });
       setSelectedHardwareProfile(profile);
-      setNotice("Профиль оборудования сохранён локально. Загрузка движков и моделей не выполнялась.");
+      setNotice(t("msg.profileSaved"));
     }
     catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
@@ -722,16 +707,16 @@ function App() {
       if (!ensure.running) {
         setOllamaMissing(!ensure.installed);
         if (!ensure.installed) {
-          setWizardNote("Ollama не найдена на этом компьютере. Нажмите «Установить Ollama автоматически» — UAW скачает установщик с ollama.com, проверит подпись и установит его. Можно установить и вручную с ollama.com/download.");
+          setWizardNote(t("msg.ollamaMissing"));
         } else {
-          setWizardNote(`Ollama установлена (${ensure.executable ?? "ollama"}), но не ответила за 15 секунд. Откройте её из меню «Пуск» и нажмите кнопку ещё раз. Подробности: ${ensure.detail}`);
+          setWizardNote(t("msg.ollamaInstalledNoResponse", { executable: ensure.executable ?? "ollama", detail: ensure.detail }));
         }
         return;
       }
       setOllamaMissing(false);
       const existing = providers.find((item) => item.mode === "local" && item.kind === "ollama");
       const draft = {
-        id: existing?.id ?? null, name: "Ollama (локально)", mode: "local" as const, kind: "ollama" as const,
+        id: existing?.id ?? null, name: t("msg.ollamaLocalName"), mode: "local" as const, kind: "ollama" as const,
         base_url: "http://127.0.0.1:11434", default_model: existing?.default_model || "llama3.2",
         api_key: null, enabled: false,
       };
@@ -749,9 +734,9 @@ function App() {
         });
         await refreshProviders();
         setNewMode("local"); setProviderId(saved.id);
-        setNotice(`Ollama подключена, выбрана модель «${model}». Напишите первое сообщение в чат.`);
+        setNotice(t("msg.ollamaConnected", { model }));
       } catch (reason) {
-        setWizardNote(`Ollama пока не отвечает на 127.0.0.1:11434. Если её ещё нет, скачайте с ollama.com/download, выполните «ollama pull llama3.2» и нажмите кнопку ещё раз. Подробности: ${String(reason)}`);
+        setWizardNote(t("msg.ollamaNotResponding", { reason: String(reason) }));
       }
     } catch (reason) { setError(String(reason)); }
     finally { setWizardBusy(null); }
@@ -765,10 +750,10 @@ function App() {
         setOllamaMissing(false);
         await connectOllama();
       } else {
-        setWizardNote(`Ollama установлена (${ensure.executable ?? "ollama"}), но не запустилась автоматически. Откройте её из меню «Пуск» и нажмите «Подключить Ollama». Подробности: ${ensure.detail}`);
+        setWizardNote(t("msg.ollamaInstalledNotStarted", { executable: ensure.executable ?? "ollama", detail: ensure.detail }));
       }
     } catch (reason) {
-      setWizardNote(`Не удалось установить Ollama автоматически: ${String(reason)}. Можно скачать её вручную с ollama.com/download и установить как обычную программу.`);
+      setWizardNote(t("msg.ollamaInstallFailed", { reason: String(reason) }));
     } finally {
       setWizardBusy(null); setInstallProgress(null);
     }
@@ -776,7 +761,7 @@ function App() {
 
   async function connectCloud() {
     const preset = CLOUD_PRESETS[cloudPreset];
-    if (!cloudKey.trim()) { setWizardNote("Сначала вставьте API-ключ. Он сохранится под защитой Windows DPAPI и не будет показываться в интерфейсе."); return; }
+    if (!cloudKey.trim()) { setWizardNote(t("msg.apiKeyFirst")); return; }
     setWizardBusy("cloud"); setWizardNote(null); setError(null);
     try {
       const existing = providers.find((item) => item.kind === "openai_compatible" && item.base_url === preset.base_url);
@@ -792,9 +777,9 @@ function App() {
         await invoke<Provider>("p1_save_provider", { input: { ...draft, id: saved.id, enabled: true } });
         await refreshProviders();
         setNewMode("cloud"); setProviderId(saved.id); setCloudKey("");
-        setNotice(`${preset.name} подключён. Ключ сохранён под защитой Windows DPAPI — можно писать в чат.`);
+        setNotice(t("msg.cloudConnected", { provider: preset.name }));
       } catch (reason) {
-        setWizardNote(`${preset.name}: ключ сохранён, но проверка не прошла. Проверьте ключ и доступ в интернет и нажмите кнопку ещё раз. Подробности: ${String(reason)}`);
+        setWizardNote(t("msg.cloudCheckFailed", { provider: preset.name, reason: String(reason) }));
       }
     } catch (reason) { setError(String(reason)); }
     finally { setWizardBusy(null); }
@@ -825,7 +810,7 @@ function App() {
       setCopiedId(id);
       window.setTimeout(() => setCopiedId((current) => (current === id ? null : current)), 1800);
     } else {
-      setError("Не удалось скопировать текст в буфер обмена");
+      setError(t("msg.copyFailed"));
     }
   }
 
@@ -844,9 +829,9 @@ function App() {
     try {
       const result = await invoke<ComponentInstallResult>("p5_component_install", { component: comp.id, variant });
       setEngines(await invoke<EngineStatus[]>("p4_engines"));
-      setComponentNotes((notes) => ({ ...notes, [comp.id]: result.already_installed ? "Уже установлено" : `Готово: ${result.executable ?? result.path}` }));
+      setComponentNotes((notes) => ({ ...notes, [comp.id]: result.already_installed ? t("msg.alreadyInstalled") : t("msg.done", { path: result.executable ?? result.path }) }));
     } catch (reason) {
-      setComponentNotes((notes) => ({ ...notes, [comp.id]: `Не удалось установить: ${String(reason)}` }));
+      setComponentNotes((notes) => ({ ...notes, [comp.id]: t("msg.installFailed", { reason: String(reason) }) }));
     } finally {
       setComponentBusy(null); setInstallProgress(null);
     }
@@ -855,11 +840,11 @@ function App() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand"><span className="brand-mark">U</span><div><strong>UAW</strong><small>Universal AI Workstation</small></div></div>
+        <div className="brand brand-logo"><img className="brand-wordmark" src={uawLogo} alt="UAW — Universal AI Workstation" /></div>
         {hasEnabledProvider ? (
           <>
-            <button className="primary wide" onClick={() => void createConversation()} disabled={busyAction === "create"}>＋ Новый диалог</button>
-            <div className="mode-switch" aria-label="Режим нового диалога">
+            <button className="primary wide" onClick={() => void createConversation()} disabled={busyAction === "create"}>{t("sidebar.newChat")}</button>
+            <div className="mode-switch" aria-label={t("sidebar.modeNew")}>
               <button className={newMode === "local" ? "active" : ""} onClick={() => switchMode("local")}>Local</button>
               <button className={newMode === "cloud" ? "active" : ""} onClick={() => switchMode("cloud")}>Cloud</button>
             </div>
@@ -867,38 +852,38 @@ function App() {
         ) : null}
         {hasEnabledProvider || conversations.length > 0 ? (
           <>
-            <div className="sidebar-label">Диалоги</div>
+            <div className="sidebar-label">{t("sidebar.dialogs")}</div>
             <div className="conversation-list">
-              {conversations.length === 0 ? <p className="muted">История появится после первого сообщения.</p> : conversations.map((item) => (
+              {conversations.length === 0 ? <p className="muted">{t("sidebar.noHistory")}</p> : conversations.map((item) => (
                 <div key={item.id} className={`conversation ${selectedId === item.id ? "selected" : ""}`}>
                   <button className="conversation-main" onClick={() => void selectConversation(item.id)}>
                     <span className="conversation-title">{item.title}</span>
                     <span className="conversation-meta"><b>{item.mode}</b> · {item.model}</span>
                   </button>
-                  <button className="icon-button" title="Удалить диалог" onClick={() => void deleteConversation(item.id)}>×</button>
+                  <button className="icon-button" title={t("sidebar.deleteDialog")} onClick={() => void deleteConversation(item.id)}>×</button>
                 </div>
               ))}
             </div>
           </>
         ) : <div className="sidebar-spacer" />}
         <nav className="sidebar-nav">
-          <button className={view === "chat" ? "active" : ""} onClick={() => setView("chat")}><Icon name="chat" />Чат</button>
-          <button className={view === "providers" ? "active" : ""} onClick={() => setView("providers")}><Icon name="models" />Подключение и модели</button>
-          <button className={view === "settings" ? "active" : ""} onClick={() => setView("settings")}><Icon name="settings" />Настройки</button>
+          <button className={view === "chat" ? "active" : ""} onClick={() => setView("chat")}><Icon name="chat" />{t("nav.chat")}</button>
+          <button className={view === "providers" ? "active" : ""} onClick={() => setView("providers")}><Icon name="models" />{t("nav.providers")}</button>
+          <button className={view === "settings" ? "active" : ""} onClick={() => setView("settings")}><Icon name="settings" />{t("nav.settings")}</button>
           {advanced ? (
             <>
-              <button className={view === "tools" ? "active" : ""} onClick={() => setView("tools")}><Icon name="tools" />Инструменты и MCP</button>
-              <button className={view === "documents" ? "active" : ""} onClick={() => setView("documents")}><Icon name="documents" />Документы</button>
-              <button className={view === "setup" ? "active" : ""} onClick={() => setView("setup")}><Icon name="setup" />Оборудование и движки</button>
-              <button className={view === "monitor" ? "active" : ""} onClick={() => setView("monitor")}><Icon name="monitor" />Нагрузка системы</button>
-              <div className="nav-soon" title="Появится в следующих версиях">Управление ПК <span className="soon-badge">в разработке</span></div>
-              <div className="nav-soon" title="Появится в следующих версиях">Музыка и аудио <span className="soon-badge">в разработке</span></div>
+              <button className={view === "tools" ? "active" : ""} onClick={() => setView("tools")}><Icon name="tools" />{t("nav.tools")}</button>
+              <button className={view === "documents" ? "active" : ""} onClick={() => setView("documents")}><Icon name="documents" />{t("nav.documents")}</button>
+              <button className={view === "setup" ? "active" : ""} onClick={() => setView("setup")}><Icon name="setup" />{t("nav.setup")}</button>
+              <button className={view === "monitor" ? "active" : ""} onClick={() => setView("monitor")}><Icon name="monitor" />{t("nav.monitor")}</button>
+              <div className="nav-soon" title={t("nav.soonTitle")}>{t("nav.soonDesktop")} <span className="soon-badge">{t("nav.soonBadge")}</span></div>
+              <div className="nav-soon" title={t("nav.soonTitle")}>{t("nav.soonMusic")} <span className="soon-badge">{t("nav.soonBadge")}</span></div>
             </>
           ) : null}
         </nav>
         <div className="sidebar-footer">
-          <button className="sidebar-foot-btn support" onClick={() => setOverlay("support")}><Icon name="support" size={17} />Поддержать проект</button>
-          <button className="sidebar-foot-btn" onClick={() => setOverlay("about")}><Icon name="info" size={17} />О программе</button>
+          <button className="sidebar-foot-btn support" onClick={() => setOverlay("support")}><Icon name="support" size={17} />{t("nav.support")}</button>
+          <button className="sidebar-foot-btn" onClick={() => setOverlay("about")}><Icon name="info" size={17} />{t("nav.about")}</button>
           <label className="switch-row">
             <input
               type="checkbox"
@@ -908,17 +893,17 @@ function App() {
                 if (!event.target.checked && !["chat", "providers", "settings"].includes(view)) setView("chat");
               }}
             />
-            Расширенный режим
+            {t("nav.advanced")}
           </label>
         </div>
       </aside>
 
       <section className="workspace">
         <header className="topbar">
-          <div><span className="topbar-label">Рабочее пространство</span><h1>{view === "chat" ? (!hasEnabledProvider ? "Подключение ИИ" : active?.title ?? "Новый диалог") : view === "providers" ? "Подключение и модели" : view === "tools" ? "Инструменты и MCP" : view === "documents" ? "Документы и таблицы" : view === "setup" ? "Оборудование и движки" : view === "monitor" ? "Нагрузка системы" : "Настройки"}</h1></div>
+          <div><span className="topbar-label">{t("top.workspace")}</span><h1>{view === "chat" ? (!hasEnabledProvider ? t("view.connectAI") : active?.title ?? t("view.newDialog")) : view === "providers" ? t("view.providers") : view === "tools" ? t("view.tools") : view === "documents" ? t("view.documents") : view === "setup" ? t("view.setup") : view === "monitor" ? t("view.monitor") : t("view.settings")}</h1></div>
           <div className="top-actions">
             {active ? <span className={`badge ${active.mode}`}>{active.mode === "local" ? "LOCAL ONLY" : "CLOUD"}</span> : null}
-            <button className="ghost theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}><Icon name={theme === "dark" ? "sun" : "moon"} size={16} />{theme === "dark" ? "Светлая" : "Тёмная"}</button>
+            <button className="ghost theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}><Icon name={theme === "dark" ? "sun" : "moon"} size={16} />{theme === "dark" ? t("theme.toLight") : t("theme.toDark")}</button>
           </div>
         </header>
 
@@ -927,22 +912,28 @@ function App() {
 
         {view === "chat" && !hasEnabledProvider ? (
           <div className="page-scroll welcome">
+            <div className="welcome-language">
+              <label htmlFor="install-language"><Icon name="language" size={16} />{t("language.installLabel")}</label>
+              <select id="install-language" aria-label={t("language.choose")} value={locale} onChange={(event) => setLocale(event.target.value as typeof locale)}>
+                {LANGUAGES.map((item) => <option key={item.code} value={item.code}>{item.nativeName}</option>)}
+              </select>
+            </div>
             <div className="welcome-hero">
-              <span className="brand-mark large">U</span>
-              <h2>Добро пожаловать в UAW</h2>
-              <p>Осталось подключить искусственный интеллект. Выберите бесплатный локальный вариант или облачную модель — всё настроится за пару кликов.</p>
+              <div className="logo-hero"><img src={uawLogo} alt="UAW" /></div>
+              <h2>{t("welcome.title")}</h2>
+              <p>{t("welcome.subtitle")}</p>
             </div>
             <div className="wizard-grid">
               <article className="wizard-card">
                 <span className="wizard-emoji">🖥️</span>
-                <h3>Локальный ИИ — бесплатно</h3>
-                <p>Модели работают на вашем компьютере. Данные никуда не уходят, интернет не нужен.</p>
+                <h3>{t("welcome.localTitle")}</h3>
+                <p>{t("welcome.localText")}</p>
                 <button className="primary wide" onClick={() => void connectOllama()} disabled={wizardBusy === "ollama" || wizardBusy === "install"}>
-                  {wizardBusy === "ollama" ? "Проверяем и запускаем Ollama…" : "Подключить Ollama"}
+                  {wizardBusy === "ollama" ? t("welcome.checkingOllama") : t("welcome.connectOllama")}
                 </button>
                 {ollamaMissing ? (
                   <button className="secondary wide" onClick={() => void installOllama()} disabled={wizardBusy === "install"}>
-                    {wizardBusy === "install" ? "Скачиваем и устанавливаем Ollama…" : "Установить Ollama автоматически"}
+                    {wizardBusy === "install" ? t("welcome.downloadingOllama") : t("welcome.installOllama")}
                   </button>
                 ) : null}
                 {wizardBusy === "install" && installProgress ? (
@@ -951,27 +942,27 @@ function App() {
                     <span className="muted">{installProgress.message}{installProgress.total ? ` · ${Math.min(100, Math.round((installProgress.downloaded / installProgress.total) * 100))}%` : ""}</span>
                   </div>
                 ) : null}
-                <p className="wizard-hint">Кнопка сама найдёт Ollama на этом компьютере, при необходимости запустит её и выберет установленную модель. Если Ollama ещё нет — её можно установить здесь же: UAW скачает официальный установщик с <a href="https://ollama.com/download" target="_blank" rel="noreferrer">ollama.com</a>, проверит подпись и установит его.</p>
+                <p className="wizard-hint">{t("welcome.localHintBefore")}<a href="https://ollama.com/download" target="_blank" rel="noreferrer">ollama.com</a>{t("welcome.localHintAfter")}</p>
               </article>
               <article className="wizard-card">
                 <span className="wizard-emoji">☁️</span>
-                <h3>Облачные модели</h3>
-                <p>Самые сильные модели через API. Понадобится ключ выбранного сервиса; оплата — напрямую провайдеру.</p>
+                <h3>{t("welcome.cloudTitle")}</h3>
+                <p>{t("welcome.cloudText")}</p>
                 <div className="preset-row">
                   {Object.entries(CLOUD_PRESETS).map(([id, item]) => (
                     <button key={id} type="button" className={cloudPreset === id ? "chip active" : "chip"} onClick={() => { setCloudPreset(id); setCloudModel(""); }}>{item.name}</button>
                   ))}
                 </div>
-                <label>API-ключ<input type="password" autoComplete="off" placeholder="Вставьте ключ…" value={cloudKey} onChange={(event) => setCloudKey(event.target.value)} /></label>
-                <label>Модель<input value={cloudModel} placeholder={CLOUD_PRESETS[cloudPreset].model} onChange={(event) => setCloudModel(event.target.value)} /></label>
+                <label>{t("welcome.apiKey")}<input type="password" autoComplete="off" placeholder={t("welcome.keyPlaceholder")} value={cloudKey} onChange={(event) => setCloudKey(event.target.value)} /></label>
+                <label>{t("welcome.model")}<input value={cloudModel} placeholder={CLOUD_PRESETS[cloudPreset].model} onChange={(event) => setCloudModel(event.target.value)} /></label>
                 <button className="primary wide" onClick={() => void connectCloud()} disabled={wizardBusy === "cloud"}>
-                  {wizardBusy === "cloud" ? "Подключаем…" : `Подключить ${CLOUD_PRESETS[cloudPreset].name}`}
+                  {wizardBusy === "cloud" ? t("welcome.connecting") : t("welcome.connectProvider", { provider: CLOUD_PRESETS[cloudPreset].name })}
                 </button>
-                <p className="wizard-hint">Ключ хранится только на этом компьютере под защитой Windows DPAPI. Где взять ключ: <a href={CLOUD_PRESETS[cloudPreset].keyUrl} target="_blank" rel="noreferrer">{CLOUD_PRESETS[cloudPreset].keyUrl.replace("https://", "")}</a>.</p>
+                <p className="wizard-hint">{t("welcome.keyHintBefore")}<a href={CLOUD_PRESETS[cloudPreset].keyUrl} target="_blank" rel="noreferrer">{CLOUD_PRESETS[cloudPreset].keyUrl.replace("https://", "")}</a>{t("welcome.keyHintAfter")}</p>
               </article>
             </div>
             {wizardNote ? <div className="wizard-note">{wizardNote}</div> : null}
-            <p className="wizard-foot">Подробную настройку можно открыть в разделе «Подключение и модели».</p>
+            <p className="wizard-foot">{t("welcome.moreSetup")}</p>
           </div>
         ) : null}
 
@@ -985,30 +976,30 @@ function App() {
               <select value={providerId ?? ""} onChange={(event) => setProviderId(Number(event.target.value) || null)}>
                 {modeProviders.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.default_model}</option>)}
               </select>
-              {active ? <span className="model-chip">Модель: <strong>{active.model}</strong></span> : null}
+              {active ? <span className="model-chip">{t("chat.model")} <strong>{active.model}</strong></span> : null}
             </div>
 
             <div className="messages" aria-live="polite">
-              {messages.length === 0 && !streaming ? <div className="empty-state"><span className="brand-mark large">U</span><h2>Начните диалог</h2><p>Выберите Local или Cloud и отправьте сообщение. Режим закрепляется за диалогом; скрытого перехода между ними нет.</p></div> : null}
+              {messages.length === 0 && !streaming ? <div className="empty-state"><div className="logo-empty"><img src={uawLogo} alt="UAW" /></div><h2>{t("chat.startTitle")}</h2><p>{t("chat.startText")}</p></div> : null}
               {messages.map((message) => (
                 <article key={message.id} className={`message ${message.role} ${message.status}`}>
-                  <div className="message-role">{message.role === "user" ? "Вы" : "UAW"}{message.status !== "complete" ? <span>{message.status}</span> : null}</div>
-                  <div className="message-content">{message.content || (message.status === "error" ? "Ответ не получен" : "")}</div>
-                  {message.error ? <details className="message-error"><summary>Подробности ошибки</summary>{message.error}</details> : null}
+                  <div className="message-role">{message.role === "user" ? t("chat.you") : "UAW"}{message.status !== "complete" ? <span>{message.status}</span> : null}</div>
+                  <div className="message-content">{message.content || (message.status === "error" ? t("chat.noAnswer") : "")}</div>
+                  {message.error ? <details className="message-error"><summary>{t("chat.errorDetails")}</summary>{message.error}</details> : null}
                 </article>
               ))}
-              {streaming ? <article className="message assistant streaming"><div className="message-role">UAW <span>генерация…</span></div><div className="message-content">{streamingText || <span className="typing">Ожидание ответа модели</span>}</div></article> : null}
+              {streaming ? <article className="message assistant streaming"><div className="message-role">UAW <span>{t("chat.generating")}</span></div><div className="message-content">{streamingText || <span className="typing">{t("chat.waitingModel")}</span>}</div></article> : null}
             </div>
 
             {active ? (
               <details className="conversation-settings">
-                <summary>Параметры этого диалога</summary>
+                <summary>{t("chat.dialogParams")}</summary>
                 <div className="settings-grid">
-                  <label>Модель<input value={editModel} onChange={(event) => setEditModel(event.target.value)} list={`models-${active.provider_id}`} /></label>
-                  <label>Температура<input type="number" min="0" max="2" step="0.1" value={editTemperature} onChange={(event) => setEditTemperature(Number(event.target.value))} /></label>
-                  <label>Максимум токенов<input type="number" min="1" max="32768" value={editMaxTokens} onChange={(event) => setEditMaxTokens(Number(event.target.value))} /></label>
-                  <label className="full">Системная инструкция<textarea rows={3} value={editSystem} onChange={(event) => setEditSystem(event.target.value)} /></label>
-                  <button className="secondary" onClick={() => void saveConversationSettings()} disabled={busyAction === "save-conversation"}>Сохранить параметры диалога</button>
+                  <label>{t("chat.modelField")}<input value={editModel} onChange={(event) => setEditModel(event.target.value)} list={`models-${active.provider_id}`} /></label>
+                  <label>{t("chat.temperature")}<input type="number" min="0" max="2" step="0.1" value={editTemperature} onChange={(event) => setEditTemperature(Number(event.target.value))} /></label>
+                  <label>{t("chat.maxTokens")}<input type="number" min="1" max="32768" value={editMaxTokens} onChange={(event) => setEditMaxTokens(Number(event.target.value))} /></label>
+                  <label className="full">{t("chat.systemPrompt")}<textarea rows={3} value={editSystem} onChange={(event) => setEditSystem(event.target.value)} /></label>
+                  <button className="secondary" onClick={() => void saveConversationSettings()} disabled={busyAction === "save-conversation"}>{t("chat.saveParams")}</button>
                 </div>
                 {active.provider_id ? <datalist id={`models-${active.provider_id}`}>{(modelsByProvider[active.provider_id] ?? []).map((name) => <option key={name} value={name} />)}</datalist> : null}
               </details>
@@ -1017,114 +1008,122 @@ function App() {
             <div className="composer-wrap">
               {attachments.length > 0 ? <div className="attachments">{attachments.map((file, index) => <span key={`${file.name}-${index}`}>{file.name}<button onClick={() => setAttachments((items) => items.filter((_, i) => i !== index))}>×</button></span>)}</div> : null}
               <div className="composer">
-                <label className="attach-button" title="Прикрепить текстовый файл">＋<input type="file" multiple accept=".txt,.md,.markdown,.csv,.json,.jsonl,.xml,.yaml,.yml,.log,.html,.css,.js,.jsx,.ts,.tsx,.py,.rs,.toml,.ini,.sql" onChange={(event) => void attachFiles(event.target.files)} /></label>
-                <textarea value={input} onChange={(event) => setInput(event.target.value)} placeholder={active ? `Сообщение для ${active.model}…` : "Создайте диалог и напишите сообщение…"} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} />
-                {streaming ? <button className="danger" onClick={() => void cancelGeneration()}>Остановить</button> : <button className="primary" onClick={() => void sendMessage()} disabled={!input.trim() && attachments.length === 0}>Отправить</button>}
+                <label className="attach-button" title={t("chat.attachTitle")}>＋<input type="file" multiple accept=".txt,.md,.markdown,.csv,.json,.jsonl,.xml,.yaml,.yml,.log,.html,.css,.js,.jsx,.ts,.tsx,.py,.rs,.toml,.ini,.sql" onChange={(event) => void attachFiles(event.target.files)} /></label>
+                <textarea value={input} onChange={(event) => setInput(event.target.value)} placeholder={active ? t("chat.messageFor", { model: active.model }) : t("chat.noConversation")} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} />
+                {streaming ? <button className="danger" onClick={() => void cancelGeneration()}>{t("chat.stop")}</button> : <button className="primary" onClick={() => void sendMessage()} disabled={!input.trim() && attachments.length === 0}>{t("chat.send")}</button>}
               </div>
-              <small className="composer-hint">Enter — отправить, Shift+Enter — новая строка. Вложения на этом этапе: текстовые файлы до 250 КБ.</small>
+              <small className="composer-hint">{t("chat.composerHint")}</small>
             </div>
           </>
         ) : null}
 
         {view === "providers" ? (
           <div className="page-scroll">
-            <div className="section-heading"><div><h2>Подключённые провайдеры</h2><p>Local принимает только localhost/loopback. Cloud использует HTTPS. Ключи шифруются DPAPI для текущего пользователя Windows.</p></div><button className="primary" onClick={() => startEditProvider()}>＋ Добавить</button></div>
+            <div className="section-heading"><div><h2>{t("providers.title")}</h2><p>{t("providers.subtitle")}</p></div><button className="primary" onClick={() => startEditProvider()}>{t("providers.add")}</button></div>
             <div className="provider-grid">
               {providers.map((item) => (
                 <article className="card provider-card" key={item.id}>
                   <div className="card-top"><span className={`badge ${item.mode}`}>{item.mode}</span><span className="muted">{item.kind}</span></div>
                   <h3>{item.name}</h3><p className="mono">{item.base_url}</p>
-                  <dl><dt>Модель по умолчанию</dt><dd>{item.default_model}</dd><dt>Секрет</dt><dd>{item.has_api_key ? "DPAPI ciphertext сохранён" : "не задан"}</dd><dt>Состояние</dt><dd>{item.enabled ? "включён" : "выключен"}</dd></dl>
-                  <div className="card-actions"><button onClick={() => startEditProvider(item)}>Изменить</button><button onClick={() => void testProvider(item.id)} disabled={busyAction === `test-${item.id}`}>Проверить</button><button onClick={() => void loadModels(item.id)} disabled={busyAction === `models-${item.id}`}>Модели</button><button className="danger-text" onClick={() => void deleteProvider(item.id)}>Удалить</button></div>
+                  <dl><dt>{t("providers.defaultModel")}</dt><dd>{item.default_model}</dd><dt>{t("providers.secret")}</dt><dd>{item.has_api_key ? t("providers.dpapiSaved") : t("providers.notSet")}</dd><dt>{t("providers.state")}</dt><dd>{item.enabled ? t("providers.enabled") : t("providers.disabled")}</dd></dl>
+                  <div className="card-actions"><button onClick={() => startEditProvider(item)}>{t("common.edit")}</button><button onClick={() => void testProvider(item.id)} disabled={busyAction === `test-${item.id}`}>{t("common.check")}</button><button onClick={() => void loadModels(item.id)} disabled={busyAction === `models-${item.id}`}>{t("common.models")}</button><button className="danger-text" onClick={() => void deleteProvider(item.id)}>{t("common.delete")}</button></div>
                   {(modelsByProvider[item.id]?.length ?? 0) > 0 ? <div className="model-list">{modelsByProvider[item.id].slice(0, 12).map((name) => <span key={name}>{name}</span>)}</div> : null}
                 </article>
               ))}
             </div>
             <form className="panel provider-form" onSubmit={(event) => { event.preventDefault(); void saveProvider(); }}>
-              <div className="section-heading"><div><h2>{providerForm.id ? "Изменить провайдера" : "Новый провайдер"}</h2><p>Поддерживаются OpenAI-compatible API и Ollama.</p></div></div>
+              <div className="section-heading"><div><h2>{providerForm.id ? t("providers.editTitle") : t("providers.newTitle")}</h2><p>{t("providers.formSubtitle")}</p></div></div>
               <div className="settings-grid">
-                <label>Название<input required value={providerForm.name} onChange={(e) => setProviderForm({ ...providerForm, name: e.target.value })} /></label>
-                <label>Режим<select value={providerForm.mode} onChange={(e) => { const mode = e.target.value as Mode; setProviderForm({ ...providerForm, mode, kind: mode === "local" ? "ollama" : "openai_compatible", base_url: mode === "local" ? "http://127.0.0.1:11434" : "https://api.openai.com/v1" }); }}><option value="local">Local</option><option value="cloud">Cloud</option></select></label>
-                <label>Тип<select value={providerForm.kind} onChange={(e) => setProviderForm({ ...providerForm, kind: e.target.value as ProviderKind })}><option value="ollama">Ollama</option><option value="openai_compatible">OpenAI-compatible</option></select></label>
-                <label>Base URL<input required value={providerForm.base_url} onChange={(e) => setProviderForm({ ...providerForm, base_url: e.target.value })} /></label>
-                <label>Модель по умолчанию<input required value={providerForm.default_model} onChange={(e) => setProviderForm({ ...providerForm, default_model: e.target.value })} /></label>
-                <label>API key {providerForm.id ? "(оставьте пустым, чтобы сохранить прежний)" : ""}<input type="password" autoComplete="off" value={providerForm.api_key} onChange={(e) => setProviderForm({ ...providerForm, api_key: e.target.value })} /></label>
-                <label className="checkbox"><input type="checkbox" checked={providerForm.enabled} onChange={(e) => setProviderForm({ ...providerForm, enabled: e.target.checked })} /> Провайдер включён</label>
+                <label>{t("providers.name")}<input required value={providerForm.name} onChange={(e) => setProviderForm({ ...providerForm, name: e.target.value })} /></label>
+                <label>{t("providers.mode")}<select value={providerForm.mode} onChange={(e) => { const mode = e.target.value as Mode; setProviderForm({ ...providerForm, mode, kind: mode === "local" ? "ollama" : "openai_compatible", base_url: mode === "local" ? "http://127.0.0.1:11434" : "https://api.openai.com/v1" }); }}><option value="local">Local</option><option value="cloud">Cloud</option></select></label>
+                <label>{t("providers.type")}<select value={providerForm.kind} onChange={(e) => setProviderForm({ ...providerForm, kind: e.target.value as ProviderKind })}><option value="ollama">Ollama</option><option value="openai_compatible">OpenAI-compatible</option></select></label>
+                <label>{t("providers.baseUrl")}<input required value={providerForm.base_url} onChange={(e) => setProviderForm({ ...providerForm, base_url: e.target.value })} /></label>
+                <label>{t("providers.defaultModelField")}<input required value={providerForm.default_model} onChange={(e) => setProviderForm({ ...providerForm, default_model: e.target.value })} /></label>
+                <label>{t("providers.apiKey")} {providerForm.id ? t("providers.keyKeep") : ""}<input type="password" autoComplete="off" value={providerForm.api_key} onChange={(e) => setProviderForm({ ...providerForm, api_key: e.target.value })} /></label>
+                <label className="checkbox"><input type="checkbox" checked={providerForm.enabled} onChange={(e) => setProviderForm({ ...providerForm, enabled: e.target.checked })} /> {t("providers.providerEnabled")}</label>
               </div>
-              <div className="form-actions"><button className="primary" type="submit" disabled={busyAction === "save-provider"}>Сохранить</button><button type="button" onClick={() => startEditProvider()}>Очистить</button></div>
+              <div className="form-actions"><button className="primary" type="submit" disabled={busyAction === "save-provider"}>{t("common.save")}</button><button type="button" onClick={() => startEditProvider()}>{t("common.clear")}</button></div>
             </form>
           </div>
         ) : null}
 
         {view === "settings" ? (
           <div className="page-scroll">
-            <form className="panel narrow" onSubmit={(event) => { event.preventDefault(); void saveGenerationSettings(); }}>
-              <h2>Настройки по умолчанию для новых диалогов</h2><p>Параметры существующего диалога изменяются в панели под чатом и не меняют режим Local/Cloud.</p>
-              <div className="settings-grid">
-                <label>Температура<input type="number" min="0" max="2" step="0.1" value={globalGeneration.temperature} onChange={(e) => setGlobalGeneration({ ...globalGeneration, temperature: Number(e.target.value) })} /></label>
-                <label>Максимум токенов<input type="number" min="1" max="32768" value={globalGeneration.max_tokens} onChange={(e) => setGlobalGeneration({ ...globalGeneration, max_tokens: Number(e.target.value) })} /></label>
+            <div className="panel narrow language-panel">
+              <div className="language-row">
+                <div><h2>{t("language.settingsTitle")}</h2><p>{t("language.settingsText")}</p></div>
+                <label className="language-control"><Icon name="language" size={17} /><select aria-label={t("language.label")} value={locale} onChange={(event) => setLocale(event.target.value as typeof locale)}>
+                  {LANGUAGES.map((item) => <option key={item.code} value={item.code}>{item.nativeName}</option>)}
+                </select></label>
               </div>
-              <button className="primary" type="submit">Сохранить настройки</button>
+            </div>
+            <form className="panel narrow" onSubmit={(event) => { event.preventDefault(); void saveGenerationSettings(); }}>
+              <h2>{t("settings.generationTitle")}</h2><p>{t("settings.generationText")}</p>
+              <div className="settings-grid">
+                <label>{t("settings.temperature")}<input type="number" min="0" max="2" step="0.1" value={globalGeneration.temperature} onChange={(e) => setGlobalGeneration({ ...globalGeneration, temperature: Number(e.target.value) })} /></label>
+                <label>{t("settings.maxTokens")}<input type="number" min="1" max="32768" value={globalGeneration.max_tokens} onChange={(e) => setGlobalGeneration({ ...globalGeneration, max_tokens: Number(e.target.value) })} /></label>
+              </div>
+              <button className="primary" type="submit">{t("settings.save")}</button>
             </form>
-            <div className="panel narrow"><h2>Где хранятся данные</h2><p>Диалоги, сообщения и настройки находятся в SQLite внутри выбранного пользовательского корня UAW. API-ключи записываются только как Windows DPAPI ciphertext и никогда не возвращаются renderer.</p></div>
+            <div className="panel narrow"><h2>{t("settings.storageTitle")}</h2><p>{t("settings.storageText")}</p></div>
           </div>
         ) : null}
 
         {view === "tools" ? (
           <div className="page-scroll">
-            <div className="section-heading"><div><h2>Локальные инструменты</h2><p>Пути ограничены каталогом projects внутри пользовательского корня. Запись, создание каталогов и удаление требуют отдельного подтверждения; произвольные команды и сетевые инструменты запрещены.</p></div></div>
+            <div className="section-heading"><div><h2>{t("tools.title")}</h2><p>{t("tools.subtitle")}</p></div></div>
             <div className="provider-grid">
               {tools.map((item) => <article className="card" key={item.name}><div className="card-top"><strong>{item.name}</strong><span className={`badge ${item.permission === "allow" ? "local" : item.permission === "deny" ? "cloud" : ""}`}>{item.permission}</span></div><p>{item.description}</p></article>)}
             </div>
             <form className="panel provider-form" onSubmit={(event) => { event.preventDefault(); void invokeTool(); }}>
-              <h2>Вызвать инструмент</h2>
+              <h2>{t("tools.invokeTitle")}</h2>
               <div className="settings-grid">
-                <label>Инструмент<select value={toolName} onChange={(event) => { setToolName(event.target.value); setPendingTool(null); setToolResult(""); }}>{tools.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}</select></label>
-                <label>Относительный путь<input value={toolPath} placeholder="например, notes/plan.md" onChange={(event) => setToolPath(event.target.value)} /></label>
-                <label className="full">Содержимое для project.write_text<textarea rows={7} value={toolContent} onChange={(event) => setToolContent(event.target.value)} /></label>
+                <label>{t("tools.tool")}<select value={toolName} onChange={(event) => { setToolName(event.target.value); setPendingTool(null); setToolResult(""); }}>{tools.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}</select></label>
+                <label>{t("tools.path")}<input value={toolPath} placeholder={t("tools.pathPlaceholder")} onChange={(event) => setToolPath(event.target.value)} /></label>
+                <label className="full">{t("tools.content")}<textarea rows={7} value={toolContent} onChange={(event) => setToolContent(event.target.value)} /></label>
               </div>
-              <button className="primary" type="submit" disabled={busyAction === "tool"}>Выполнить</button>
-              {pendingTool ? <div className="confirm-box"><strong>{pendingTool.message}</strong><p>Подтверждение привязано к одному вызову и действует 5 минут. Повторно использовать его нельзя.</p><div className="form-actions"><button className="primary" type="button" onClick={() => void confirmTool(true)} disabled={busyAction === "tool-confirm"}>Подтвердить</button><button className="danger" type="button" onClick={() => void confirmTool(false)} disabled={busyAction === "tool-confirm"}>Отклонить</button></div></div> : null}
+              <button className="primary" type="submit" disabled={busyAction === "tool"}>{t("common.run")}</button>
+              {pendingTool ? <div className="confirm-box"><strong>{pendingTool.message}</strong><p>{t("tools.confirmNote")}</p><div className="form-actions"><button className="primary" type="button" onClick={() => void confirmTool(true)} disabled={busyAction === "tool-confirm"}>{t("common.confirm")}</button><button className="danger" type="button" onClick={() => void confirmTool(false)} disabled={busyAction === "tool-confirm"}>{t("common.reject")}</button></div></div> : null}
               {toolResult ? <pre className="result-view">{toolResult}</pre> : null}
             </form>
-            <div className="panel"><h2>Журнал вызовов</h2><div className="audit-list">{toolAudit.length === 0 ? <p>Вызовов ещё не было.</p> : toolAudit.map((item) => <div key={item.id}><span>{new Date(item.created_at_unix_ms).toLocaleTimeString("ru-RU")}</span><strong>{item.tool}</strong><code>{item.status}</code><em>{item.target_path ?? "—"}</em></div>)}</div></div>
-            <div className="panel"><div className="section-heading"><div><h2>MCP-серверы</h2><p>Внешний процесс запускается с явно заданной команды и аргументов. Его инструменты доступны только через MCP; встроенный Tool Gateway остаётся deny-by-default.</p></div></div>
-              <div className="provider-grid">{mcpServers.map((server) => <article className="card" key={server.id}><h3>{server.name}</h3><p className="mono">{server.command} {server.args.join(" ")}</p><button onClick={() => void discoverMcp(server.id)} disabled={busyAction === `mcp-${server.id}`}>Обнаружить tools/list</button>{busyAction === `mcp-${server.id}` ? <button className="danger" onClick={() => void cancelMcp(server.id)}>Отменить операцию</button> : null}</article>)}</div>
-              <form className="settings-grid" onSubmit={(event) => { event.preventDefault(); void saveMcp(); }}><label>Название<input value={mcpName} onChange={(event) => setMcpName(event.target.value)} required /></label><label>Команда<input value={mcpCommand} onChange={(event) => setMcpCommand(event.target.value)} required /></label><label>Аргументы через пробел<input value={mcpArgs} onChange={(event) => setMcpArgs(event.target.value)} /></label><button className="secondary" type="submit" disabled={busyAction === "mcp-save"}>Добавить MCP</button></form>
+            <div className="panel"><h2>{t("tools.auditTitle")}</h2><div className="audit-list">{toolAudit.length === 0 ? <p>{t("tools.auditEmpty")}</p> : toolAudit.map((item) => <div key={item.id}><span>{new Date(item.created_at_unix_ms).toLocaleTimeString(localeTag)}</span><strong>{item.tool}</strong><code>{item.status}</code><em>{item.target_path ?? "—"}</em></div>)}</div></div>
+            <div className="panel"><div className="section-heading"><div><h2>{t("tools.mcpTitle")}</h2><p>{t("tools.mcpSubtitle")}</p></div></div>
+              <div className="provider-grid">{mcpServers.map((server) => <article className="card" key={server.id}><h3>{server.name}</h3><p className="mono">{server.command} {server.args.join(" ")}</p><button onClick={() => void discoverMcp(server.id)} disabled={busyAction === `mcp-${server.id}`}>{t("tools.discover")}</button>{busyAction === `mcp-${server.id}` ? <button className="danger" onClick={() => void cancelMcp(server.id)}>{t("common.cancelOperation")}</button> : null}</article>)}</div>
+              <form className="settings-grid" onSubmit={(event) => { event.preventDefault(); void saveMcp(); }}><label>{t("tools.mcpName")}<input value={mcpName} onChange={(event) => setMcpName(event.target.value)} required /></label><label>{t("tools.mcpCommand")}<input value={mcpCommand} onChange={(event) => setMcpCommand(event.target.value)} required /></label><label>{t("tools.mcpArgs")}<input value={mcpArgs} onChange={(event) => setMcpArgs(event.target.value)} /></label><button className="secondary" type="submit" disabled={busyAction === "mcp-save"}>{t("tools.addMcp")}</button></form>
               {mcpResult ? <pre className="result-view">{mcpResult}</pre> : null}
             </div>
-            <div className="panel"><h2>Задачи агента</h2><p>Планировщик использует выбранный Local или Cloud-провайдер. Каждый шаг сохраняется как checkpoint; запись и удаление приостанавливают задачу до подтверждения.</p>
-              <div className="composer"><textarea value={taskGoal} onChange={(event) => setTaskGoal(event.target.value)} placeholder="Опишите задачу для выбранного провайдера…" /><button className="primary" onClick={() => void createTask()} disabled={busyAction === "task-create" || !taskGoal.trim()}>Запланировать</button></div>
-              <div className="audit-list">{tasks.map((task) => <div key={task.id}><span>#{task.id}</span><strong>{task.status}</strong><em>{task.goal}</em>{task.status === "awaiting_confirmation" ? <><button onClick={() => void confirmTask(task.id, true)} disabled={busyAction === `task-${task.id}`}>Подтвердить</button><button className="danger" onClick={() => void confirmTask(task.id, false)} disabled={busyAction === `task-${task.id}`}>Отклонить</button></> : null}{["planning", "planned", "running"].includes(task.status) ? <button onClick={() => void cancelTask(task.id)}>Отменить</button> : null}{task.status === "failed" ? <button onClick={() => void resumeTask(task.id)} disabled={busyAction === `task-${task.id}`}>Повторить с checkpoint</button> : null}</div>)}</div>
+            <div className="panel"><h2>{t("tools.tasksTitle")}</h2><p>{t("tools.tasksSubtitle")}</p>
+              <div className="composer"><textarea value={taskGoal} onChange={(event) => setTaskGoal(event.target.value)} placeholder={t("tools.taskPlaceholder")} /><button className="primary" onClick={() => void createTask()} disabled={busyAction === "task-create" || !taskGoal.trim()}>{t("tools.plan")}</button></div>
+              <div className="audit-list">{tasks.map((task) => <div key={task.id}><span>#{task.id}</span><strong>{task.status}</strong><em>{task.goal}</em>{task.status === "awaiting_confirmation" ? <><button onClick={() => void confirmTask(task.id, true)} disabled={busyAction === `task-${task.id}`}>{t("common.confirm")}</button><button className="danger" onClick={() => void confirmTask(task.id, false)} disabled={busyAction === `task-${task.id}`}>{t("common.reject")}</button></> : null}{["planning", "planned", "running"].includes(task.status) ? <button onClick={() => void cancelTask(task.id)}>{t("common.cancel")}</button> : null}{task.status === "failed" ? <button onClick={() => void resumeTask(task.id)} disabled={busyAction === `task-${task.id}`}>{t("common.retryCheckpoint")}</button> : null}</div>)}</div>
             </div>
           </div>
         ) : null}
 
         {view === "documents" ? (
           <div className="page-scroll">
-            <div className="section-heading"><div><h2>Документы и таблицы</h2><p>DOCX, ODT, XLSX, ODS, PPTX, ODP, PDF, TXT, Markdown и CSV. Файлы находятся только в каталоге documents пользовательского хранилища.</p></div></div>
+            <div className="section-heading"><div><h2>{t("docs.title")}</h2><p>{t("docs.subtitle")}</p></div></div>
             <div className="provider-grid">
-              {documents.map((item) => <article className="card" key={item.path}><div className="card-top"><span className="badge">{item.format}</span><span className="muted">{item.bytes} байт</span></div><h3>{item.path}</h3><button onClick={() => void openDocument(item.path)} disabled={busyAction === `document-open-${item.path}`}>Открыть и извлечь текст</button></article>)}
+              {documents.map((item) => <article className="card" key={item.path}><div className="card-top"><span className="badge">{item.format}</span><span className="muted">{t("docs.bytes", { count: item.bytes })}</span></div><h3>{item.path}</h3><button onClick={() => void openDocument(item.path)} disabled={busyAction === `document-open-${item.path}`}>{t("docs.openExtract")}</button></article>)}
             </div>
             <form className="panel provider-form" onSubmit={(event) => { event.preventDefault(); void createDocument(); }}>
-              <h2>Создать или перезаписать документ</h2>
+              <h2>{t("docs.createTitle")}</h2>
               <div className="settings-grid">
-                <label>Относительный путь<input required value={documentPath} onChange={(event) => setDocumentPath(event.target.value)} placeholder="reports/plan.docx" /></label>
-                <label>Заголовок<input value={documentTitle} onChange={(event) => setDocumentTitle(event.target.value)} /></label>
-                <label className="full">Содержимое<textarea rows={10} value={documentText} onChange={(event) => setDocumentText(event.target.value)} /></label>
+                <label>{t("docs.path")}<input required value={documentPath} onChange={(event) => setDocumentPath(event.target.value)} placeholder="reports/plan.docx" /></label>
+                <label>{t("docs.titleField")}<input value={documentTitle} onChange={(event) => setDocumentTitle(event.target.value)} /></label>
+                <label className="full">{t("docs.content")}<textarea rows={10} value={documentText} onChange={(event) => setDocumentText(event.target.value)} /></label>
               </div>
-              <button className="primary" type="submit" disabled={busyAction === "document-create"}>Создать документ</button>
+              <button className="primary" type="submit" disabled={busyAction === "document-create"}>{t("docs.create")}</button>
             </form>
-            {openedDocument ? <div className="panel"><div className="section-heading"><div><h2>{openedDocument.path}</h2><p>Извлечённый текст · {openedDocument.format}</p></div><button onClick={() => void convertDocument()} disabled={busyAction === "document-convert"}>Экспортировать</button></div><pre className="result-view">{openedDocument.text || "Текст не извлечён"}</pre></div> : null}
+            {openedDocument ? <div className="panel"><div className="section-heading"><div><h2>{openedDocument.path}</h2><p>{t("docs.extracted")} · {openedDocument.format}</p></div><button onClick={() => void convertDocument()} disabled={busyAction === "document-convert"}>{t("docs.export")}</button></div><pre className="result-view">{openedDocument.text || t("docs.noText")}</pre></div> : null}
           </div>
         ) : null}
 
         {view === "setup" ? (
           <div className="page-scroll">
-            <div className="section-heading"><div><h2>Оборудование и внешние движки</h2><p>Диагностика показывает фактически доступные программы. Отсутствующие движки можно установить ниже из каталога: UAW скачает официальный архив, сверит SHA-256 и распакует его без прав администратора.</p></div><button className="primary" onClick={() => void loadHardware()} disabled={busyAction === "hardware"}>Обновить диагностику</button></div>
+            <div className="section-heading"><div><h2>{t("setup.title")}</h2><p>{t("setup.subtitle")}</p></div><button className="primary" onClick={() => void loadHardware()} disabled={busyAction === "hardware"}>{t("setup.refresh")}</button></div>
             <div className="panel">
-              <h2>Компоненты</h2>
-              <p className="muted">Версии, ссылки и контрольные суммы зафиксированы в каталоге UAW. После загрузки файл проверяется по SHA-256; при несовпадении установка отменяется. Всё ставится в папку данных UAW.</p>
+              <h2>{t("setup.componentsTitle")}</h2>
+              <p className="muted">{t("setup.componentsText")}</p>
               <div className="component-grid">
                 {componentCatalog.map((comp) => {
                   const installed = engines.find((engine) => engine.id === comp.id)?.available ?? false;
@@ -1134,18 +1133,18 @@ function App() {
                   const percent = progressPercent(installProgress);
                   return (
                     <article className="component-card" key={comp.id}>
-                      <div className="card-top"><strong>{comp.name}</strong><span className={`badge ${installed ? "local" : ""}`}>{installed ? "установлено" : "не установлено"}</span></div>
+                      <div className="card-top"><strong>{comp.name}</strong><span className={`badge ${installed ? "local" : ""}`}>{installed ? t("common.installed") : t("common.notInstalled")}</span></div>
                       <p className="muted">{comp.description}</p>
                       <p className="muted small">{comp.note}</p>
                       {comp.variants.length > 1 ? (
-                        <label>Вариант
+                        <label>{t("setup.variant")}
                           <select value={variant} onChange={(event) => setComponentChoice((choices) => ({ ...choices, [comp.id]: event.target.value }))} disabled={busy}>
                             {comp.variants.map((item) => <option key={item.id} value={item.id}>{item.label} · {formatSize(item.size_bytes)}</option>)}
                           </select>
                         </label>
-                      ) : <p className="muted small">Размер загрузки: {formatSize(shown.size_bytes)}</p>}
+                      ) : <p className="muted small">{t("setup.downloadSize", { size: formatSize(shown.size_bytes) })}</p>}
                       <button className={installed ? "secondary" : "primary"} onClick={() => void installComponent(comp)} disabled={busy || installed}>
-                        {busy ? "Устанавливаем…" : installed ? "Установлено" : `Установить · ${formatSize(shown.size_bytes)}`}
+                        {busy ? t("common.installing") : installed ? t("common.installedDone") : t("setup.installWithSize", { size: formatSize(shown.size_bytes) })}
                       </button>
                       {busy && installProgress ? (
                         <div className="install-progress">
@@ -1165,74 +1164,74 @@ function App() {
                 <dl>
                   <dt>CPU</dt>
                   <dd>
-                    {hardware.cpu ?? "название недоступно"} · физических ядер: {hardware.cpu_cores ?? "неизвестно"} · логических потоков: {hardware.cpu_logical_threads ?? "неизвестно"}{hardware.cpu_max_clock_mhz ? ` · до ${hardware.cpu_max_clock_mhz} МГц` : ""}
+                    {hardware.cpu ?? t("hw.cpuUnavailable")} · {t("hw.cores", { count: hardware.cpu_cores ?? t("common.unknown") })} · {t("hw.threads", { count: hardware.cpu_logical_threads ?? t("common.unknown") })}{hardware.cpu_max_clock_mhz ? ` · ${t("hw.upToMhz", { mhz: hardware.cpu_max_clock_mhz })}` : ""}
                   </dd>
                   <dt>RAM</dt>
                   <dd>
-                    всего {gibibytes(hardware.ram_bytes)} · доступно {gibibytes(hardware.ram_available_bytes)} · занято {gibibytes(hardware.ram_used_bytes)}
+                    {t("hw.total", { value: gibibytes(hardware.ram_bytes) })} · {t("hw.available", { value: gibibytes(hardware.ram_available_bytes) })} · {t("hw.used", { value: gibibytes(hardware.ram_used_bytes) })}
                   </dd>
                 </dl>
-                <p className="muted">CPU: {hardware.cpu_source} ({hardwareStatusLabel[hardware.cpu_status]}). RAM: {hardware.ram_source ?? "источник недоступен"} ({hardwareStatusLabel[hardware.ram_status]}).</p>
+                <p className="muted">CPU: {hardware.cpu_source} ({hardwareStatusLabel[hardware.cpu_status]}). RAM: {hardware.ram_source ?? t("hw.sourceUnavailable")} ({hardwareStatusLabel[hardware.ram_status]}).</p>
                 <div className="section-heading">
-                  <h3>Физические GPU · {hardware.gpu_source} ({hardwareStatusLabel[hardware.gpu_status]})</h3>
-                  <label><input type="checkbox" checked={hideSoftwareAdapters} onChange={(event) => setHideSoftwareAdapters(event.target.checked)} /> Скрывать программные адаптеры</label>
+                  <h3>{t("hw.physicalGpu")} · {hardware.gpu_source} ({hardwareStatusLabel[hardware.gpu_status]})</h3>
+                  <label><input type="checkbox" checked={hideSoftwareAdapters} onChange={(event) => setHideSoftwareAdapters(event.target.checked)} /> {t("hw.hideSoftware")}</label>
                 </div>
                 {hardware.gpus.filter((gpu) => gpu.kind !== "software").length ? (
                   <div className="provider-grid">
                     {hardware.gpus.filter((gpu) => gpu.kind !== "software").map((gpu, index) => (
                       <article className="card" key={`${gpu.name ?? "gpu"}-${index}`}>
                         <div className="card-top"><strong>{gpu.name ?? `GPU ${index + 1}`}</strong><span className="badge">{gpuKindLabel(gpu.kind)}</span></div>
-                        <p>Dedicated VRAM: {gpu.memory_status === "available" ? gibibytes(gpu.adapter_ram_bytes) : "не сообщается источником"}</p>
-                        <p>Shared memory: {gpu.memory_status === "available" ? gibibytes(gpu.shared_system_memory_bytes) : "не сообщается источником"}</p>
+                        <p>{t("hw.vram")}: {gpu.memory_status === "available" ? gibibytes(gpu.adapter_ram_bytes) : t("hw.notReported")}</p>
+                        <p>{t("hw.shared")}: {gpu.memory_status === "available" ? gibibytes(gpu.shared_system_memory_bytes) : t("hw.notReported")}</p>
                         {gpu.vendor_id !== null && gpu.device_id !== null ? <p className="mono">Vendor 0x{gpu.vendor_id.toString(16).padStart(4, "0")} · Device 0x{gpu.device_id.toString(16).padStart(4, "0")}</p> : null}
-                        <p>Драйвер: {gpu.driver_version ?? "недоступен"}</p>
-                        <p className="muted">Источник: {gpu.source} · память: {gpu.memory_source ?? "нет данных"} ({hardwareStatusLabel[gpu.memory_status]})</p>
+                        <p>{t("hw.driver")}: {gpu.driver_version ?? t("hw.driverUnavailable")}</p>
+                        <p className="muted">{t("hw.source")}: {gpu.source} · {t("hw.memory")}: {gpu.memory_source ?? t("common.noData")} ({hardwareStatusLabel[gpu.memory_status]})</p>
                       </article>
                     ))}
                   </div>
-                ) : <p>Физические GPU не обнаружены доступными источниками.</p>}
+                ) : <p>{t("hw.noPhysical")}</p>}
                 {hardware.gpus.some((gpu) => gpu.kind === "software") ? (
                   <>
-                    <h3>Программные адаптеры · {hardware.gpus.filter((gpu) => gpu.kind === "software").length}</h3>
+                    <h3>{t("hw.softwareAdapters")} · {hardware.gpus.filter((gpu) => gpu.kind === "software").length}</h3>
                     {hideSoftwareAdapters ? (
-                      <p className="muted">Программные адаптеры скрыты в основном списке и сохранены в диагностическом отчёте. Снимите флажок, чтобы показать их.</p>
+                      <p className="muted">{t("hw.softwareHidden")}</p>
                     ) : (
                       <div className="provider-grid">
                         {hardware.gpus.filter((gpu) => gpu.kind === "software").map((gpu, index) => (
                           <article className="card" key={`software-${gpu.name ?? "adapter"}-${index}`}>
-                            <div className="card-top"><strong>{gpu.name ?? `Software adapter ${index + 1}`}</strong><span className="badge">{gpuKindLabel(gpu.kind)}</span></div>
-                            <p>Dedicated VRAM: {gpu.memory_status === "available" ? gibibytes(gpu.adapter_ram_bytes) : "не сообщается источником"}</p>
-                            <p>Shared memory: {gpu.memory_status === "available" ? gibibytes(gpu.shared_system_memory_bytes) : "не сообщается источником"}</p>
+                            <div className="card-top"><strong>{gpu.name ?? t("hw.softwareAdapterN", { n: index + 1 })}</strong><span className="badge">{gpuKindLabel(gpu.kind)}</span></div>
+                            <p>{t("hw.vram")}: {gpu.memory_status === "available" ? gibibytes(gpu.adapter_ram_bytes) : t("hw.notReported")}</p>
+                            <p>{t("hw.shared")}: {gpu.memory_status === "available" ? gibibytes(gpu.shared_system_memory_bytes) : t("hw.notReported")}</p>
                             {gpu.vendor_id !== null && gpu.device_id !== null ? <p className="mono">Vendor 0x{gpu.vendor_id.toString(16).padStart(4, "0")} · Device 0x{gpu.device_id.toString(16).padStart(4, "0")}</p> : null}
-                            <p className="muted">Источник: {gpu.source} · память: {gpu.memory_source ?? "нет данных"} ({hardwareStatusLabel[gpu.memory_status]})</p>
+                            <p className="muted">{t("hw.source")}: {gpu.source} · {t("hw.memory")}: {gpu.memory_source ?? t("common.noData")} ({hardwareStatusLabel[gpu.memory_status]})</p>
                           </article>
                         ))}
                       </div>
                     )}
                   </>
                 ) : null}
-                <h3>Накопители · {hardware.storage_source} ({hardwareStatusLabel[hardware.storage_status]})</h3>
+                <h3>{t("hw.storage")} · {hardware.storage_source} ({hardwareStatusLabel[hardware.storage_status]})</h3>
                 {hardware.physical_disks.map((disk, index) => (
-                  <p key={disk.device_id ?? `disk-${index}`}>{disk.device_id ?? `Диск ${index + 1}`}: {disk.model ?? "модель недоступна"} · {gibibytes(disk.size_bytes)}{disk.interface_type ? ` · ${disk.interface_type}` : ""}</p>
+                  <p key={disk.device_id ?? `disk-${index}`}>{disk.device_id ?? t("hw.diskN", { n: index + 1 })}: {disk.model ?? t("hw.modelUnavailable")} · {gibibytes(disk.size_bytes)}{disk.interface_type ? ` · ${disk.interface_type}` : ""}</p>
                 ))}
                 {hardware.disks.map((disk) => (
-                  <p key={disk.device_id}>{disk.device_id}: свободно {gibibytes(disk.free_bytes)} из {gibibytes(disk.total_bytes)}</p>
+                  <p key={disk.device_id}>{disk.device_id}: {t("hw.freeOf", { free: gibibytes(disk.free_bytes), total: gibibytes(disk.total_bytes) })}</p>
                 ))}
-                {hardware.detection_warnings.length ? <><h3>Предупреждения источников</h3>{hardware.detection_warnings.map((warning) => <p className="muted" key={warning}>{warning}</p>)}</> : null}
+                {hardware.detection_warnings.length ? <><h3>{t("hw.sourceWarnings")}</h3>{hardware.detection_warnings.map((warning) => <p className="muted" key={warning}>{warning}</p>)}</> : null}
               </div>
-            ) : <div className="panel"><p>Нажмите «Обновить диагностику», чтобы прочитать RAM через Windows API, GPU через DXGI, а CPU и накопители через независимые CIM-запросы.</p></div>}
+            ) : <div className="panel"><p>{t("hw.pressRefresh")}</p></div>}
             {hardwareAdvice ? (
               <div className="panel">
-                <h2>Профиль оборудования</h2>
+                <h2>{t("hw.profileTitle")}</h2>
                 <p>
-                  Рекомендация: <strong>{hardwareAdvice.recommended_profile ? hardwareProfileLabel[hardwareAdvice.recommended_profile] : "не сформирована"}</strong> ({adviceBasisLabel[hardwareAdvice.basis]}).
+                  {t("hw.recommended")} <strong>{hardwareAdvice.recommended_profile ? hardwareProfileLabel[hardwareAdvice.recommended_profile] : t("hw.notFormed")}</strong> ({adviceBasisLabel[hardwareAdvice.basis]}).
                 </p>
-                <p className="muted">Физических GPU: {hardwareAdvice.physical_gpu_count} · программных адаптеров: {hardwareAdvice.software_adapter_count} · максимум dedicated VRAM: {gibibytes(hardwareAdvice.usable_gpu_memory_bytes)}.</p>
+                <p className="muted">{t("hw.physicalCount", { count: hardwareAdvice.physical_gpu_count })} · {t("hw.softwareCount", { count: hardwareAdvice.software_adapter_count })} · {t("hw.maxVram", { value: gibibytes(hardwareAdvice.usable_gpu_memory_bytes) })}.</p>
                 {hardwareAdvice.reasons.map((reason) => <p className="muted" key={reason}>{reason}</p>)}
                 <div className="settings-grid">
-                  <label>Выбранный профиль
+                  <label>{t("hw.selectedProfile")}
                     <select value={hardwareProfileChoice} onChange={(event) => setHardwareProfileChoice(event.target.value as HardwareProfile | "auto")}>
-                      <option value="auto">Автоматически · {hardwareAdvice.recommended_profile ? hardwareProfileLabel[hardwareAdvice.recommended_profile] : "нет рекомендации"}</option>
+                      <option value="auto">{t("hw.autoOption")} · {hardwareAdvice.recommended_profile ? hardwareProfileLabel[hardwareAdvice.recommended_profile] : t("hw.noRecommendation")}</option>
                       <option value="lite">{hardwareProfileLabel.lite}</option>
                       <option value="balanced">{hardwareProfileLabel.balanced}</option>
                       <option value="performance">{hardwareProfileLabel.performance}</option>
@@ -1240,21 +1239,21 @@ function App() {
                     </select>
                   </label>
                 </div>
-                <p className="muted">Сохранённый выбор: {selectedHardwareProfile ? hardwareProfileLabel[selectedHardwareProfile] : "автоматический"}. Профиль задаёт консервативную рекомендацию для следующих этапов и не устанавливает компоненты.</p>
-                <button className="primary" onClick={() => void saveHardwareProfile()} disabled={busyAction === "hardware-profile"}>Сохранить профиль</button>
+                <p className="muted">{t("hw.savedChoice", { profile: selectedHardwareProfile ? hardwareProfileLabel[selectedHardwareProfile] : t("hw.autoChoice") })}. {t("hw.saveProfileText")}</p>
+                <button className="primary" onClick={() => void saveHardwareProfile()} disabled={busyAction === "hardware-profile"}>{t("hw.saveProfile")}</button>
               </div>
             ) : null}
-            <div className="provider-grid">{engines.map((engine) => <article className="card" key={engine.id}><div className="card-top"><strong>{engine.id}</strong><span className={`badge ${engine.available ? "local" : "cloud"}`}>{engine.available ? "доступен" : "не найден"}</span></div><p>{engine.capability}</p><p>{engine.detail}</p>{engine.executable ? <code>{engine.executable}</code> : null}</article>)}</div>
-            <div className="panel"><h2>FFmpeg: аудио и видео</h2>{mediaCapability ? <p>{mediaCapability.available ? `Движок доступен: ${mediaCapability.version ?? mediaCapability.executable}` : "FFmpeg не найден в PATH. Установите его отдельно; UAW не загружает исполняемые файлы скрытно."}</p> : null}
-              <div className="settings-grid"><label>Исходный файл в media/<input value={mediaSource} onChange={(event) => setMediaSource(event.target.value)} /></label><label>Результат в media/<input value={mediaDestination} onChange={(event) => setMediaDestination(event.target.value)} /></label></div><button className="primary" onClick={() => void convertMedia()} disabled={busyAction === "media-convert" || !mediaCapability?.available}>Конвертировать через FFmpeg</button>
+            <div className="provider-grid">{engines.map((engine) => <article className="card" key={engine.id}><div className="card-top"><strong>{engine.id}</strong><span className={`badge ${engine.available ? "local" : "cloud"}`}>{engine.available ? t("engines.available") : t("engines.notFound")}</span></div><p>{engine.capability}</p><p>{engine.detail}</p>{engine.executable ? <code>{engine.executable}</code> : null}</article>)}</div>
+            <div className="panel"><h2>{t("engines.mediaTitle")}</h2>{mediaCapability ? <p>{mediaCapability.available ? t("engines.mediaAvailable", { engine: mediaCapability.version ?? mediaCapability.executable ?? "" }) : t("engines.mediaMissing")}</p> : null}
+              <div className="settings-grid"><label>{t("setup.sourceMedia")}<input value={mediaSource} onChange={(event) => setMediaSource(event.target.value)} /></label><label>{t("setup.resultMedia")}<input value={mediaDestination} onChange={(event) => setMediaDestination(event.target.value)} /></label></div><button className="primary" onClick={() => void convertMedia()} disabled={busyAction === "media-convert" || !mediaCapability?.available}>{t("engines.convertFFmpeg")}</button>
               {mediaResult ? <pre className="result-view">{mediaResult}</pre> : null}
             </div>
-            <div className="panel"><h2>ComfyUI: изображения</h2><p>{comfyCapability?.available ? `Loopback endpoint: ${comfyCapability.endpoint}` : "COMFYUI_URL не задан. Адаптер принимает только localhost/127.0.0.1 и не отправляет workflow во внешнюю сеть."}</p>
-              <label className="full">Workflow JSON (ComfyUI prompt API)<textarea rows={8} value={comfyWorkflow} onChange={(event) => setComfyWorkflow(event.target.value)} /></label>
-              <div className="form-actions"><button className="primary" onClick={() => void submitComfy()} disabled={busyAction === "comfy-submit" || !comfyCapability?.available}>Отправить workflow</button><button onClick={() => void comfyHistory()} disabled={!comfyPromptId || busyAction === "comfy-history"}>Проверить историю</button><button onClick={() => void collectComfyOutputs()} disabled={!comfyPromptId || busyAction === "comfy-collect"}>Сохранить изображения в UAW</button></div>
+            <div className="panel"><h2>{t("engines.comfyTitle")}</h2><p>{comfyCapability?.available ? t("engines.comfyAvailable", { endpoint: comfyCapability.endpoint ?? "" }) : t("engines.comfyMissing")}</p>
+              <label className="full">{t("engines.workflow")}<textarea rows={8} value={comfyWorkflow} onChange={(event) => setComfyWorkflow(event.target.value)} /></label>
+              <div className="form-actions"><button className="primary" onClick={() => void submitComfy()} disabled={busyAction === "comfy-submit" || !comfyCapability?.available}>{t("engines.submitWorkflow")}</button><button onClick={() => void comfyHistory()} disabled={!comfyPromptId || busyAction === "comfy-history"}>{t("engines.checkHistory")}</button><button onClick={() => void collectComfyOutputs()} disabled={!comfyPromptId || busyAction === "comfy-collect"}>{t("engines.saveImages")}</button></div>
               {comfyResult ? <pre className="result-view">{comfyResult}</pre> : null}
             </div>
-            <div className="panel"><h2>3D и CAD</h2><p>Преобразования выполняют установленные Blender или FreeCADCmd через фиксированные сценарии. Файлы ограничены каталогом artifacts пользовательского хранилища; отсутствие движка возвращает ошибку доступности.</p><div className="settings-grid"><label>Исходник в artifacts/<input value={modelSource} onChange={(event) => setModelSource(event.target.value)} /></label><label>Результат в artifacts/<input value={modelDestination} onChange={(event) => setModelDestination(event.target.value)} /></label></div><div className="form-actions"><button onClick={() => void convertModel("blender")} disabled={busyAction === "model-blender"}>Blender: STL/OBJ/GLTF/GLB</button><button onClick={() => void convertModel("freecad")} disabled={busyAction === "model-freecad"}>FreeCAD: FCStd → STEP</button></div>{modelResult ? <pre className="result-view">{modelResult}</pre> : null}</div>
+            <div className="panel"><h2>{t("engines.cadTitle")}</h2><p>{t("engines.cadText")}</p><div className="settings-grid"><label>{t("setup.sourceArtifacts")}<input value={modelSource} onChange={(event) => setModelSource(event.target.value)} /></label><label>{t("setup.resultArtifacts")}<input value={modelDestination} onChange={(event) => setModelDestination(event.target.value)} /></label></div><div className="form-actions"><button onClick={() => void convertModel("blender")} disabled={busyAction === "model-blender"}>Blender: STL/OBJ/GLTF/GLB</button><button onClick={() => void convertModel("freecad")} disabled={busyAction === "model-freecad"}>FreeCAD: FCStd → STEP</button></div>{modelResult ? <pre className="result-view">{modelResult}</pre> : null}</div>
           </div>
         ) : null}
 
@@ -1264,24 +1263,24 @@ function App() {
       {overlay === "support" ? (
         <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setOverlay(null)}>
           <div className="modal" onClick={(event) => event.stopPropagation()}>
-            <button className="icon-button modal-close" aria-label="Закрыть" onClick={() => setOverlay(null)}>×</button>
-            <h2>{SUPPORT.title}</h2>
-            <p>{SUPPORT.intro}</p>
+            <button className="icon-button modal-close" aria-label={t("common.close")} onClick={() => setOverlay(null)}>×</button>
+            <h2>{t("support.title")}</h2>
+            <p>{t("support.intro")}</p>
             <div className="support-grid">
               {SUPPORT.methods.map((method) => (
                 <article className="support-card" key={method.id}>
-                  <strong>{method.title}</strong>
+                  <strong>{["contact", "card", "sbp", "crypto"].includes(method.id) ? t("support." + method.id) : method.title}</strong>
                   {method.details ? (
                     <>
                       <code>{method.details}</code>
-                      <button className="secondary" onClick={() => void copyText(method.id, method.details)}>{copiedId === method.id ? "Скопировано" : "Скопировать"}</button>
+                      <button className="secondary" onClick={() => void copyText(method.id, method.details)}>{copiedId === method.id ? t("common.copied") : t("common.copy")}</button>
                     </>
-                  ) : <span className="muted">{method.hint ?? "Реквизиты пока не указаны"}</span>}
-                  {method.details && method.hint ? <small>{method.hint}</small> : null}
+                  ) : <span className="muted">{method.id === "crypto" ? t("support.emptyWallet") : t("support.emptyRequisites")}</span>}
+                  {method.details && method.hint ? <small>{method.id === "contact" ? t("support.contactHint") : method.hint}</small> : null}
                 </article>
               ))}
             </div>
-            <p className="muted">{APP_INFO.pricing}</p>
+            <p className="muted">{t("about.pricing")}</p>
           </div>
         </div>
       ) : null}
@@ -1289,12 +1288,12 @@ function App() {
       {overlay === "about" ? (
         <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setOverlay(null)}>
           <div className="modal" onClick={(event) => event.stopPropagation()}>
-            <button className="icon-button modal-close" aria-label="Закрыть" onClick={() => setOverlay(null)}>×</button>
-            <div className="about-head"><span className="brand-mark large">U</span><div><h2>{APP_INFO.name}</h2><p className="muted">{APP_INFO.fullName} · версия {APP_INFO.version}</p></div></div>
-            <p>{APP_INFO.description}</p>
-            <div className="about-box"><strong>Стоимость</strong><p>{APP_INFO.pricing}</p></div>
-            <div className="about-box"><strong>Контакты</strong><div className="contact-list">{APP_INFO.contacts.map((contact) => <span key={contact.label}>{contact.label}: {contact.href ? <a href={contact.href}>{contact.value}</a> : contact.value}</span>)}</div></div>
-            <p className="muted">Все диалоги и настройки хранятся локально. Сообщения уходят только выбранному вами провайдеру.</p>
+            <button className="icon-button modal-close" aria-label={t("common.close")} onClick={() => setOverlay(null)}>×</button>
+            <div className="about-head"><div className="about-logo"><img src={uawLogo} alt="UAW" /></div><div><h2>{APP_INFO.name}</h2><p className="muted">{APP_INFO.fullName} · {t("about.version", { version: APP_INFO.version })}</p></div></div>
+            <p>{t("about.description")}</p>
+            <div className="about-box"><strong>{t("about.cost")}</strong><p>{t("about.pricing")}</p></div>
+            <div className="about-box"><strong>{t("about.contacts")}</strong><div className="contact-list">{APP_INFO.contacts.map((contact) => <span key={contact.label}>{contact.label === "Автор" ? t("about.author") : contact.label}: {contact.href ? <a href={contact.href}>{contact.value}</a> : contact.value}</span>)}</div></div>
+            <p className="muted">{t("about.localNote")}</p>
           </div>
         </div>
       ) : null}
