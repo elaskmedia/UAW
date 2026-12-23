@@ -17,6 +17,7 @@ pub mod process;
 pub mod runtime;
 pub mod secrets;
 pub mod security;
+pub mod system_monitor;
 pub mod tools;
 
 use crate::config::{AppConfig, ValidatedConfig};

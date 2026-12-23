@@ -21,6 +21,7 @@ use uaw_core::p1::{
     ConversationView, CreateConversationInput, GenerationSettings, MessageView, P1Service,
     ProviderView, SaveProviderInput, SendMessageInput, SendMessageResult,
 };
+use uaw_core::system_monitor::{sample_system_load, SystemLoadSample};
 use uaw_core::tools::{InvokeToolInput, ToolAuditView, ToolGateway, ToolOutcome, ToolView};
 use uaw_core::{P0Application, P0Status};
 
@@ -410,6 +411,20 @@ fn p5_components_catalog() -> Vec<ComponentSpec> {
 }
 
 #[tauri::command]
+fn p5_system_load(state: State<'_, DesktopState>) -> Result<SystemLoadSample, String> {
+    let storage_root = state
+        .core
+        .lock()
+        .map_err(|_| "Core state is unavailable".to_owned())?
+        .storage_root()
+        .to_path_buf();
+    Ok(sample_system_load(
+        &storage_root,
+        state.p1.active_generations(),
+    ))
+}
+
+#[tauri::command]
 async fn p5_component_install(
     app: tauri::AppHandle,
     state: State<'_, DesktopState>,
@@ -674,6 +689,7 @@ pub fn run() {
             p5_comfy_interrupt,
             p5_components_catalog,
             p5_component_install,
+            p5_system_load,
             p9_blender_convert,
             p9_freecad_step
         ]);

@@ -1,0 +1,28 @@
+import type { ReactNode } from "react";
+
+export type IconName =
+  | "chat" | "models" | "settings" | "tools" | "documents"
+  | "monitor" | "setup" | "support" | "info" | "sun" | "moon";
+
+const paths: Record<IconName, ReactNode> = {
+  chat: <><path d="M5 5.5h14v10H9l-4 3v-13Z"/><path d="M8.5 9.5h7M8.5 12.5h4"/></>,
+  models: <><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M9 12h6M12 9v6"/><circle cx="12" cy="12" r="6.5"/></>,
+  settings: <><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></>,
+  tools: <><path d="M14.5 5.5a4 4 0 0 0-5 5L5 15l4 4 4.5-4.5a4 4 0 0 0 5-5l-2.5 2.5-3-1-1-3 2.5-2.5Z"/></>,
+  documents: <><path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4M10 12h5M10 15.5h5"/></>,
+  monitor: <><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></>,
+  setup: <><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2.5v3.5M15 2.5v3.5M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/></>,
+  support: <path d="M20.5 9.5c0 5-8.5 10.5-8.5 10.5S3.5 14.5 3.5 9.5A4.5 4.5 0 0 1 12 7.2a4.5 4.5 0 0 1 8.5 2.3Z"/>,
+  info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.8v.2"/></>,
+  sun: <><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4"/></>,
+  moon: <path d="M19.5 15.2A8 8 0 0 1 8.8 4.5a8.2 8.2 0 1 0 10.7 10.7Z"/>,
+};
+
+export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
+  return (
+    <svg className="ui-icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {paths[name]}
+    </svg>
+  );
+}
+

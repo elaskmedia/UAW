@@ -2,6 +2,8 @@ import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { APP_INFO, SUPPORT } from "./branding";
+import { Icon } from "./Icon";
+import { SystemMonitor } from "./SystemMonitor";
 
 type Mode = "local" | "cloud";
 type ProviderKind = "ollama" | "openai_compatible";
@@ -51,7 +53,7 @@ type Message = {
 
 type GenerationSettings = { temperature: number; max_tokens: number };
 type Attachment = { name: string; text: string };
-type View = "chat" | "providers" | "settings" | "tools" | "documents" | "setup";
+type View = "chat" | "providers" | "settings" | "tools" | "documents" | "setup" | "monitor";
 
 type ToolView = { name: string; description: string; permission: string };
 type ToolOutcome = { status: string; approval_id: string | null; message: string; result: unknown };
@@ -880,22 +882,23 @@ function App() {
           </>
         ) : <div className="sidebar-spacer" />}
         <nav className="sidebar-nav">
-          <button className={view === "chat" ? "active" : ""} onClick={() => setView("chat")}>💬 Чат</button>
-          <button className={view === "providers" ? "active" : ""} onClick={() => setView("providers")}>🔌 Подключение и модели</button>
-          <button className={view === "settings" ? "active" : ""} onClick={() => setView("settings")}>⚙ Настройки</button>
+          <button className={view === "chat" ? "active" : ""} onClick={() => setView("chat")}><Icon name="chat" />Чат</button>
+          <button className={view === "providers" ? "active" : ""} onClick={() => setView("providers")}><Icon name="models" />Подключение и модели</button>
+          <button className={view === "settings" ? "active" : ""} onClick={() => setView("settings")}><Icon name="settings" />Настройки</button>
           {advanced ? (
             <>
-              <button className={view === "tools" ? "active" : ""} onClick={() => setView("tools")}>🧰 Инструменты и MCP</button>
-              <button className={view === "documents" ? "active" : ""} onClick={() => setView("documents")}>📄 Документы</button>
-              <button className={view === "setup" ? "active" : ""} onClick={() => setView("setup")}>🖥 Оборудование и движки</button>
-              <div className="nav-soon" title="Появится в следующих версиях">🖱 Управление ПК <span className="soon-badge">в разработке</span></div>
-              <div className="nav-soon" title="Появится в следующих версиях">🎵 Музыка и аудио <span className="soon-badge">в разработке</span></div>
+              <button className={view === "tools" ? "active" : ""} onClick={() => setView("tools")}><Icon name="tools" />Инструменты и MCP</button>
+              <button className={view === "documents" ? "active" : ""} onClick={() => setView("documents")}><Icon name="documents" />Документы</button>
+              <button className={view === "setup" ? "active" : ""} onClick={() => setView("setup")}><Icon name="setup" />Оборудование и движки</button>
+              <button className={view === "monitor" ? "active" : ""} onClick={() => setView("monitor")}><Icon name="monitor" />Нагрузка системы</button>
+              <div className="nav-soon" title="Появится в следующих версиях">Управление ПК <span className="soon-badge">в разработке</span></div>
+              <div className="nav-soon" title="Появится в следующих версиях">Музыка и аудио <span className="soon-badge">в разработке</span></div>
             </>
           ) : null}
         </nav>
         <div className="sidebar-footer">
-          <button className="sidebar-foot-btn support" onClick={() => setOverlay("support")}>♥ Поддержать проект</button>
-          <button className="sidebar-foot-btn" onClick={() => setOverlay("about")}>ⓘ О программе</button>
+          <button className="sidebar-foot-btn support" onClick={() => setOverlay("support")}><Icon name="support" size={17} />Поддержать проект</button>
+          <button className="sidebar-foot-btn" onClick={() => setOverlay("about")}><Icon name="info" size={17} />О программе</button>
           <label className="switch-row">
             <input
               type="checkbox"
@@ -912,10 +915,10 @@ function App() {
 
       <section className="workspace">
         <header className="topbar">
-          <div><span className="topbar-label">Рабочее пространство</span><h1>{view === "chat" ? (!hasEnabledProvider ? "Подключение ИИ" : active?.title ?? "Новый диалог") : view === "providers" ? "Подключение и модели" : view === "tools" ? "Инструменты и MCP" : view === "documents" ? "Документы и таблицы" : view === "setup" ? "Оборудование и движки" : "Настройки"}</h1></div>
+          <div><span className="topbar-label">Рабочее пространство</span><h1>{view === "chat" ? (!hasEnabledProvider ? "Подключение ИИ" : active?.title ?? "Новый диалог") : view === "providers" ? "Подключение и модели" : view === "tools" ? "Инструменты и MCP" : view === "documents" ? "Документы и таблицы" : view === "setup" ? "Оборудование и движки" : view === "monitor" ? "Нагрузка системы" : "Настройки"}</h1></div>
           <div className="top-actions">
             {active ? <span className={`badge ${active.mode}`}>{active.mode === "local" ? "LOCAL ONLY" : "CLOUD"}</span> : null}
-            <button className="ghost" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "☀ Светлая" : "☾ Тёмная"}</button>
+            <button className="ghost theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}><Icon name={theme === "dark" ? "sun" : "moon"} size={16} />{theme === "dark" ? "Светлая" : "Тёмная"}</button>
           </div>
         </header>
 
@@ -1254,6 +1257,8 @@ function App() {
             <div className="panel"><h2>3D и CAD</h2><p>Преобразования выполняют установленные Blender или FreeCADCmd через фиксированные сценарии. Файлы ограничены каталогом artifacts пользовательского хранилища; отсутствие движка возвращает ошибку доступности.</p><div className="settings-grid"><label>Исходник в artifacts/<input value={modelSource} onChange={(event) => setModelSource(event.target.value)} /></label><label>Результат в artifacts/<input value={modelDestination} onChange={(event) => setModelDestination(event.target.value)} /></label></div><div className="form-actions"><button onClick={() => void convertModel("blender")} disabled={busyAction === "model-blender"}>Blender: STL/OBJ/GLTF/GLB</button><button onClick={() => void convertModel("freecad")} disabled={busyAction === "model-freecad"}>FreeCAD: FCStd → STEP</button></div>{modelResult ? <pre className="result-view">{modelResult}</pre> : null}</div>
           </div>
         ) : null}
+
+        {view === "monitor" ? <SystemMonitor /> : null}
       </section>
 
       {overlay === "support" ? (

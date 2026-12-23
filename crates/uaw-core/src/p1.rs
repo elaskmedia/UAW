@@ -555,6 +555,11 @@ impl P1Service {
         false
     }
 
+    /// Number of generations reserving a cancellation slot right now.
+    pub fn active_generations(&self) -> usize {
+        self.cancellations.lock().map(|map| map.len()).unwrap_or(0)
+    }
+
     pub fn reserve_cancellation(&self, conversation_id: i64) -> Result<Arc<AtomicBool>, String> {
         let mut cancellations = self
             .cancellations
