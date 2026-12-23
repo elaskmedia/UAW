@@ -9,6 +9,7 @@ pub mod hardware_profile;
 pub mod logging;
 pub mod mcp;
 pub mod media;
+pub mod ollama_setup;
 pub mod p1;
 pub mod process;
 pub mod runtime;

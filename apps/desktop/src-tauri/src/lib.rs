@@ -14,6 +14,7 @@ use uaw_core::hardware_profile::{
 };
 use uaw_core::mcp::{McpCallInput, McpServerView, McpService, SaveMcpServerInput};
 use uaw_core::media::{FfmpegService, FrameExtractInput, MediaCapability, MediaConvertInput};
+use uaw_core::ollama_setup::{ensure_ollama, OllamaEnsure};
 use uaw_core::p1::{
     ConversationView, CreateConversationInput, GenerationSettings, MessageView, P1Service,
     ProviderView, SaveProviderInput, SendMessageInput, SendMessageResult,
@@ -72,6 +73,13 @@ fn p1_delete_provider(state: State<'_, DesktopState>, id: i64) -> Result<(), Str
 #[tauri::command]
 fn p1_test_provider(state: State<'_, DesktopState>, id: i64) -> Result<String, String> {
     state.p1.test_provider(id)
+}
+
+#[tauri::command]
+async fn p1_ollama_ensure() -> Result<OllamaEnsure, String> {
+    tauri::async_runtime::spawn_blocking(ensure_ollama)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -556,6 +564,7 @@ pub fn run() {
             p1_delete_provider,
             p1_test_provider,
             p1_available_models,
+            p1_ollama_ensure,
             p1_list_conversations,
             p1_create_conversation,
             p1_update_conversation,

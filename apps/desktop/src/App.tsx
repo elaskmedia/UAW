@@ -6,6 +6,8 @@ import { APP_INFO, SUPPORT } from "./branding";
 type Mode = "local" | "cloud";
 type ProviderKind = "ollama" | "openai_compatible";
 
+type OllamaEnsure = { installed: boolean; running: boolean; started: boolean; executable: string | null; detail: string };
+
 type Provider = {
   id: number;
   name: string;
@@ -696,6 +698,15 @@ function App() {
   async function connectOllama() {
     setWizardBusy("ollama"); setWizardNote(null); setError(null);
     try {
+      const ensure = await invoke<OllamaEnsure>("p1_ollama_ensure");
+      if (!ensure.running) {
+        if (!ensure.installed) {
+          setWizardNote("Ollama не найдена на этом компьютере. Скачайте её с ollama.com/download, установите и нажмите кнопку ещё раз — UAW сама запустит её и выберет установленную модель.");
+        } else {
+          setWizardNote(`Ollama установлена (${ensure.executable ?? "ollama"}), но не ответила за 15 секунд. Откройте её из меню «Пуск» и нажмите кнопку ещё раз. Подробности: ${ensure.detail}`);
+        }
+        return;
+      }
       const existing = providers.find((item) => item.mode === "local" && item.kind === "ollama");
       const draft = {
         id: existing?.id ?? null, name: "Ollama (локально)", mode: "local" as const, kind: "ollama" as const,
@@ -862,9 +873,9 @@ function App() {
                 <h3>Локальный ИИ — бесплатно</h3>
                 <p>Модели работают на вашем компьютере. Данные никуда не уходят, интернет не нужен.</p>
                 <button className="primary wide" onClick={() => void connectOllama()} disabled={wizardBusy === "ollama"}>
-                  {wizardBusy === "ollama" ? "Проверяем Ollama…" : "Подключить Ollama"}
+                  {wizardBusy === "ollama" ? "Проверяем и запускаем Ollama…" : "Подключить Ollama"}
                 </button>
-                <p className="wizard-hint">Кнопка сама найдёт запущенную Ollama на этом компьютере и выберет установленную модель. Если Ollama ещё нет — скачайте её с <a href="https://ollama.com/download" target="_blank" rel="noreferrer">ollama.com/download</a> и повторите.</p>
+                <p className="wizard-hint">Кнопка сама найдёт Ollama на этом компьютере, при необходимости запустит её и выберет установленную модель. Если Ollama ещё нет — скачайте её с <a href="https://ollama.com/download" target="_blank" rel="noreferrer">ollama.com/download</a> и повторите.</p>
               </article>
               <article className="wizard-card">
                 <span className="wizard-emoji">☁️</span>
