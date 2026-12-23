@@ -24,14 +24,30 @@ UAW проектируется как настольное приложение 
 - [`docs/INSTALLER.md`](docs/INSTALLER.md) — онлайн-установка и автономные пакеты.
 - [`docs/SECURITY.md`](docs/SECURITY.md) — границы доверия, разрешения и проверки безопасности.
 - [`docs/adr/`](docs/adr/) — записи архитектурных решений.
+- [`ADR-008`](docs/adr/ADR-008-infrastructure-only-p0.md) — границы и критерии завершения инфраструктурного P0.
+- [`ADR-009`](docs/adr/ADR-009-trust-and-process-boundaries.md)—[`ADR-013`](docs/adr/ADR-013-p0-build-toolchain.md) — граница доверия, минимальный IPC, безопасность, SQLite и воспроизводимая Windows-сборка P0.
+- [`docs/P0_READINESS.md`](docs/P0_READINESS.md) — история предложений и вопросов, часть которых закрыта ADR-009—ADR-013.
+- [`docs/reports/P0_IMPLEMENTATION_REPORT.md`](docs/reports/P0_IMPLEMENTATION_REPORT.md) — результаты реализации, проверок и smoke-теста P0.
 
 ## Текущее состояние
 
-Этот пакет содержит спецификацию и план реализации. Это ещё не работающее приложение UAW; в комплект не входят бинарные движки и веса сторонних моделей.
+Инфраструктурный P0 реализован и проверен. Поверх него реализован рабочий вертикальный срез P1: чат с сохраняемой историей, потоковая генерация, явные Local/Cloud режимы, Model Router без автоматического fallback, OpenAI-compatible API, Ollama, настройки генерации, системные инструкции, текстовые вложения и DPAPI-шифрование API-ключей.
 
-## Первая контрольная точка
+Реализованы P2-сервисы: Tool Gateway с криптографически случайными одноразовыми подтверждениями и fail-closed журналом намерения, MCP Client/Server по stdio, discovery/call внешних MCP tools, сохраняемый planner, task state, checkpoints, подтверждение шагов и отмена. CLI/HTTP API и восстановление долговременной очереди после сбоя процесса ещё отсутствуют.
 
-Собрать Windows desktop shell, Rust Core, управляемую Python-службу, Cloud/Local policy, один локальный LLM-адаптер, один облачный текстовый адаптер, сохранение задач и создание DOCX/XLSX. Затем подключить генерацию изображений после прохождения контрактов Tool Gateway и Artifact.
+В P3 реализованы создание, чтение и текстовая конвертация DOCX, ODT, XLSX, ODS, PPTX, ODP, TXT, Markdown, CSV и ASCII-PDF. Array unicode PDF, rich-форматирование, диаграммы и шаблоны пока не поддерживаются. Setup Center получает RAM через `GlobalMemoryStatusEx`, GPU через DXGI с CIM-дополнением драйверов, а CPU и накопители через независимые CIM-запросы по [ADR-017](docs/adr/ADR-017-hardware-detection-sources.md). Он формирует консервативную рекомендацию Lite/Balanced/Performance и сохраняет ручной выбор Advanced по [ADR-018](docs/adr/ADR-018-hardware-profile-guidance.md). Добавлены адаптеры ComfyUI (loopback), FFmpeg, Blender и FreeCADCmd; они работают только с реально установленным движком. P1/P2/P3 не означают завершения продукта: Windows UI Automation, Playwright, очереди/история медиагенерации, подписанный каталог, installer, Full/Custom Offline Packs, обновление и rollback ещё не реализованы.
+
+Фактические результаты и ограничения приведены в [отчёте P1/P2](docs/reports/UAW_FINAL_IMPLEMENTATION_AND_AUDIT.md). Исходный [отчёт P0](docs/reports/P0_IMPLEMENTATION_REPORT.md) сохранён как исторический документ.
+
+Архитектурная база в [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) утверждена как целевая архитектура UAW. Каноническим источником требований является [`docs/SRS.md`](docs/SRS.md); `docs/UAW_SRS_Architecture_0.1.docx` является экспортной версией и может отставать от Markdown-источника.
+
+Разработка началась с P0 по [ADR-008](docs/adr/ADR-008-infrastructure-only-p0.md). Реализация P2/P3 и внешних адаптеров зафиксирована в [ADR-015](docs/adr/ADR-015-p2-p3-adapter-expansion.md), hardening MCP, подтверждений, файловых handle, checksum миграций и recovery — в [ADR-016](docs/adr/ADR-016-p2-hardening-and-recovery.md). Следующая незавершённая граница — sandbox внешних процессов, полноценные форматы документов, автоматизированное управление ПК/браузером и дистрибуция.
+
+## Первая контрольная точка — завершение P0
+
+P0 считается завершённым после успешной сборки Windows 11 x64, запуска Rust Core из Desktop, запуска и контроля Python Runtime из Rust Core, минимального JSON-RPC 2.0 обмена через stdin/stdout по ADR-007 и ADR-010, работы SQLite и миграций, валидации конфигурации, структурированного логирования, работы Process Manager, прохождения security-тестов и unit/integration tests. Автоматический перезапуск Python в P0 не требуется и не реализуется.
+
+Чат, AI-провайдеры, Model Router, генерация документов, изображений, видео и аудио, Setup Center и Offline Packs в P0 не входят. Их разработка и приёмка относятся к P1 и последующим этапам согласно [Roadmap](docs/ROADMAP.md).
 
 ## Лицензирование
 

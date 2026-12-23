@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uaw.local/contracts/p0/hello.result.schema.json",
+  "title": "uaw.hello result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract_version", "runtime", "python_version"],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "runtime": {"const": "uaw-orchestrator"},
+    "python_version": {"type": "string", "pattern": "^3\\.13\\."}
+  }
+}
+

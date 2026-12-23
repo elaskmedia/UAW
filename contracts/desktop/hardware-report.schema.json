@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uaw.local/contracts/desktop/hardware-report.schema.json",
+  "title": "UAW HardwareReport",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "os_name",
+    "architecture",
+    "cpu",
+    "cpu_cores",
+    "cpu_logical_threads",
+    "cpu_max_clock_mhz",
+    "cpu_source",
+    "cpu_status",
+    "ram_bytes",
+    "ram_available_bytes",
+    "ram_used_bytes",
+    "ram_source",
+    "ram_status",
+    "gpus",
+    "gpu_source",
+    "gpu_status",
+    "disks",
+    "physical_disks",
+    "storage_source",
+    "storage_status",
+    "detection_warnings"
+  ],
+  "properties": {
+    "os_name": {"type": "string"},
+    "architecture": {"type": "string"},
+    "cpu": {"$ref": "#/$defs/nullable_string"},
+    "cpu_cores": {"$ref": "#/$defs/nullable_u64"},
+    "cpu_logical_threads": {"$ref": "#/$defs/nullable_u64"},
+    "cpu_max_clock_mhz": {"$ref": "#/$defs/nullable_u64"},
+    "cpu_source": {"type": "string"},
+    "cpu_status": {"$ref": "#/$defs/data_status"},
+    "ram_bytes": {"$ref": "#/$defs/nullable_u64"},
+    "ram_available_bytes": {"$ref": "#/$defs/nullable_u64"},
+    "ram_used_bytes": {"$ref": "#/$defs/nullable_u64"},
+    "ram_source": {"$ref": "#/$defs/nullable_string"},
+    "ram_status": {"$ref": "#/$defs/data_status"},
+    "gpus": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/gpu"}
+    },
+    "gpu_source": {"type": "string"},
+    "gpu_status": {"$ref": "#/$defs/data_status"},
+    "disks": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/volume"}
+    },
+    "physical_disks": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/physical_disk"}
+    },
+    "storage_source": {"type": "string"},
+    "storage_status": {"$ref": "#/$defs/data_status"},
+    "detection_warnings": {
+      "type": "array",
+      "items": {"type": "string"}
+    }
+  },
+  "$defs": {
+    "data_status": {
+      "type": "string",
+      "enum": ["available", "partial", "unavailable"]
+    },
+    "nullable_string": {
+      "anyOf": [
+        {"type": "string"},
+        {"type": "null"}
+      ]
+    },
+    "nullable_u64": {
+      "anyOf": [
+        {"type": "integer", "minimum": 0},
+        {"type": "null"}
+      ]
+    },
+    "nullable_u32": {
+      "anyOf": [
+        {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        {"type": "null"}
+      ]
+    },
+    "gpu": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "vendor_id",
+        "device_id",
+        "adapter_ram_bytes",
+        "shared_system_memory_bytes",
+        "memory_source",
+        "memory_status",
+        "kind",
+        "driver_version",
+        "source"
+      ],
+      "properties": {
+        "name": {"$ref": "#/$defs/nullable_string"},
+        "vendor_id": {"$ref": "#/$defs/nullable_u32"},
+        "device_id": {"$ref": "#/$defs/nullable_u32"},
+        "adapter_ram_bytes": {"$ref": "#/$defs/nullable_u64"},
+        "shared_system_memory_bytes": {"$ref": "#/$defs/nullable_u64"},
+        "memory_source": {"$ref": "#/$defs/nullable_string"},
+        "memory_status": {"$ref": "#/$defs/data_status"},
+        "kind": {
+          "type": "string",
+          "enum": ["integrated", "discrete", "software", "unknown"]
+        },
+        "driver_version": {"$ref": "#/$defs/nullable_string"},
+        "source": {"type": "string"}
+      }
+    },
+    "volume": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["device_id", "free_bytes", "total_bytes"],
+      "properties": {
+        "device_id": {"type": "string"},
+        "free_bytes": {"$ref": "#/$defs/nullable_u64"},
+        "total_bytes": {"$ref": "#/$defs/nullable_u64"}
+      }
+    },
+    "physical_disk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "device_id",
+        "model",
+        "size_bytes",
+        "interface_type",
+        "media_type"
+      ],
+      "properties": {
+        "device_id": {"$ref": "#/$defs/nullable_string"},
+        "model": {"$ref": "#/$defs/nullable_string"},
+        "size_bytes": {"$ref": "#/$defs/nullable_u64"},
+        "interface_type": {"$ref": "#/$defs/nullable_string"},
+        "media_type": {"$ref": "#/$defs/nullable_string"}
+      }
+    }
+  }
+}
+

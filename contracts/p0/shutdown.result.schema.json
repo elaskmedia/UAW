@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uaw.local/contracts/p0/shutdown.result.schema.json",
+  "title": "uaw.shutdown result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["accepted"],
+  "properties": {
+    "accepted": {"const": true}
+  }
+}
+

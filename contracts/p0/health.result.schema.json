@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uaw.local/contracts/p0/health.result.schema.json",
+  "title": "uaw.health result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract_version", "status"],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "status": {"const": "ok"}
+  }
+}
+

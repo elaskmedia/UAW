@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uaw.local/contracts/desktop/hardware-setup-view.schema.json",
+  "title": "UAW HardwareSetupView",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["hardware", "advice", "selected_profile"],
+  "properties": {
+    "hardware": {"$ref": "hardware-report.schema.json"},
+    "advice": {"$ref": "#/$defs/advice"},
+    "selected_profile": {"$ref": "#/$defs/nullable_profile"}
+  },
+  "$defs": {
+    "profile": {
+      "type": "string",
+      "enum": ["lite", "balanced", "performance", "advanced"]
+    },
+    "nullable_profile": {
+      "anyOf": [
+        {"$ref": "#/$defs/profile"},
+        {"type": "null"}
+      ]
+    },
+    "advice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "recommended_profile",
+        "basis",
+        "usable_gpu_memory_bytes",
+        "physical_gpu_count",
+        "software_adapter_count",
+        "reasons"
+      ],
+      "properties": {
+        "schema_version": {"const": "1.0"},
+        "recommended_profile": {"$ref": "#/$defs/nullable_profile"},
+        "basis": {
+          "type": "string",
+          "enum": ["measured", "partial", "insufficient"]
+        },
+        "usable_gpu_memory_bytes": {
+          "anyOf": [
+            {"type": "integer", "minimum": 0},
+            {"type": "null"}
+          ]
+        },
+        "physical_gpu_count": {"type": "integer", "minimum": 0},
+        "software_adapter_count": {"type": "integer", "minimum": 0},
+        "reasons": {
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      }
+    }
+  }
+}
+

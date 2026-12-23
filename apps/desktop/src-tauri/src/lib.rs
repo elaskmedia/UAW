@@ -1,0 +1,613 @@
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+use tauri::{Emitter, Manager, RunEvent, State};
+use uaw_core::agent::{AgentService, AgentTaskView, CreateAgentTaskInput};
+use uaw_core::comfy::ComfyService;
+use uaw_core::documents::{
+    ConvertDocumentInput, CreateDocumentInput, DocumentContent, DocumentInfo, DocumentService,
+};
+use uaw_core::external_engines::{ExternalEngineService, ModelConvertInput};
+use uaw_core::hardware::{detect_engines, detect_hardware, EngineStatus, HardwareReport};
+use uaw_core::hardware_profile::{
+    load_selected_profile, recommend_hardware_profile, save_selected_profile, HardwareProfile,
+    HardwareSetupView,
+};
+use uaw_core::mcp::{McpCallInput, McpServerView, McpService, SaveMcpServerInput};
+use uaw_core::media::{FfmpegService, FrameExtractInput, MediaCapability, MediaConvertInput};
+use uaw_core::p1::{
+    ConversationView, CreateConversationInput, GenerationSettings, MessageView, P1Service,
+    ProviderView, SaveProviderInput, SendMessageInput, SendMessageResult,
+};
+use uaw_core::tools::{InvokeToolInput, ToolAuditView, ToolGateway, ToolOutcome, ToolView};
+use uaw_core::{P0Application, P0Status};
+
+struct DesktopState {
+    core: Mutex<P0Application>,
+    p1: Arc<P1Service>,
+    tools: Arc<ToolGateway>,
+    documents: Arc<DocumentService>,
+    agent: Arc<AgentService>,
+    mcp: Arc<McpService>,
+    media: Arc<FfmpegService>,
+    comfy: Arc<ComfyService>,
+    external: Arc<ExternalEngineService>,
+}
+
+#[tauri::command]
+fn p0_status(state: State<'_, DesktopState>) -> Result<P0Status, String> {
+    let mut application = state
+        .core
+        .lock()
+        .map_err(|_| "Core state is unavailable".to_owned())?;
+    Ok(application.status())
+}
+
+#[tauri::command]
+fn p0_health(state: State<'_, DesktopState>) -> Result<serde_json::Value, String> {
+    let mut application = state
+        .core
+        .lock()
+        .map_err(|_| "Core state is unavailable".to_owned())?;
+    application.health()
+}
+
+#[tauri::command]
+fn p1_list_providers(state: State<'_, DesktopState>) -> Result<Vec<ProviderView>, String> {
+    state.p1.list_providers()
+}
+
+#[tauri::command]
+fn p1_save_provider(
+    state: State<'_, DesktopState>,
+    input: SaveProviderInput,
+) -> Result<ProviderView, String> {
+    state.p1.save_provider(input)
+}
+
+#[tauri::command]
+fn p1_delete_provider(state: State<'_, DesktopState>, id: i64) -> Result<(), String> {
+    state.p1.delete_provider(id)
+}
+
+#[tauri::command]
+fn p1_test_provider(state: State<'_, DesktopState>, id: i64) -> Result<String, String> {
+    state.p1.test_provider(id)
+}
+
+#[tauri::command]
+fn p1_available_models(state: State<'_, DesktopState>, id: i64) -> Result<Vec<String>, String> {
+    state.p1.available_models(id)
+}
+
+#[tauri::command]
+fn p1_list_conversations(state: State<'_, DesktopState>) -> Result<Vec<ConversationView>, String> {
+    state.p1.list_conversations()
+}
+
+#[tauri::command]
+fn p1_create_conversation(
+    state: State<'_, DesktopState>,
+    input: CreateConversationInput,
+) -> Result<ConversationView, String> {
+    state.p1.create_conversation(input)
+}
+
+#[tauri::command]
+fn p1_update_conversation(
+    state: State<'_, DesktopState>,
+    id: i64,
+    input: CreateConversationInput,
+) -> Result<ConversationView, String> {
+    state.p1.update_conversation(input, id)
+}
+
+#[tauri::command]
+fn p1_delete_conversation(state: State<'_, DesktopState>, id: i64) -> Result<(), String> {
+    state.p1.delete_conversation(id)
+}
+
+#[tauri::command]
+fn p1_messages(
+    state: State<'_, DesktopState>,
+    conversation_id: i64,
+) -> Result<Vec<MessageView>, String> {
+    state.p1.messages(conversation_id)
+}
+
+#[tauri::command]
+fn p1_generation_settings(state: State<'_, DesktopState>) -> Result<GenerationSettings, String> {
+    state.p1.generation_settings()
+}
+
+#[tauri::command]
+fn p1_save_generation_settings(
+    state: State<'_, DesktopState>,
+    settings: GenerationSettings,
+) -> Result<GenerationSettings, String> {
+    state.p1.save_generation_settings(settings)
+}
+
+#[tauri::command]
+fn p1_cancel(state: State<'_, DesktopState>, conversation_id: i64) -> bool {
+    state.p1.cancel(conversation_id)
+}
+
+#[tauri::command]
+fn p2_list_tools(state: State<'_, DesktopState>) -> Vec<ToolView> {
+    state.tools.list_tools()
+}
+
+#[tauri::command]
+fn p2_invoke_tool(
+    state: State<'_, DesktopState>,
+    input: InvokeToolInput,
+) -> Result<ToolOutcome, String> {
+    state.tools.invoke(input)
+}
+
+#[tauri::command]
+fn p2_confirm_tool(
+    state: State<'_, DesktopState>,
+    approval_id: String,
+    approve: bool,
+) -> Result<ToolOutcome, String> {
+    if !approve {
+        return state.tools.confirm(&approval_id, false);
+    }
+    let description = state.tools.pending_description(&approval_id)?;
+    if !native_confirm_operation(&description) {
+        return state.tools.confirm(&approval_id, false);
+    }
+    state.tools.confirm(&approval_id, true)
+}
+
+#[cfg(windows)]
+fn native_confirm_operation(description: &str) -> bool {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SYSTEMMODAL, MB_YESNO,
+    };
+    let message: Vec<u16> = format!("{description}\n\nПодтвердите действие в UAW Core.")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let caption: Vec<u16> = "UAW — подтверждение опасной операции"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let result = unsafe {
+        MessageBoxW(
+            null_mut(),
+            message.as_ptr(),
+            caption.as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SYSTEMMODAL,
+        )
+    };
+    result == IDYES
+}
+
+#[cfg(not(windows))]
+fn native_confirm_operation(_description: &str) -> bool {
+    false
+}
+
+#[tauri::command]
+fn p2_tool_history(state: State<'_, DesktopState>) -> Result<Vec<ToolAuditView>, String> {
+    state.tools.history()
+}
+
+#[tauri::command]
+fn p3_list_documents(state: State<'_, DesktopState>) -> Result<Vec<DocumentInfo>, String> {
+    state.documents.list()
+}
+
+#[tauri::command]
+fn p3_read_document(
+    state: State<'_, DesktopState>,
+    path: String,
+) -> Result<DocumentContent, String> {
+    state.documents.read(&path)
+}
+
+#[tauri::command]
+fn p3_create_document(
+    state: State<'_, DesktopState>,
+    input: CreateDocumentInput,
+) -> Result<DocumentContent, String> {
+    state.documents.create(input)
+}
+
+#[tauri::command]
+fn p3_convert_document(
+    state: State<'_, DesktopState>,
+    input: ConvertDocumentInput,
+) -> Result<DocumentContent, String> {
+    state.documents.convert(input)
+}
+
+#[tauri::command]
+fn p2_list_mcp(state: State<'_, DesktopState>) -> Result<Vec<McpServerView>, String> {
+    state.mcp.list()
+}
+
+#[tauri::command]
+fn p2_save_mcp(
+    state: State<'_, DesktopState>,
+    input: SaveMcpServerInput,
+) -> Result<McpServerView, String> {
+    state.mcp.save(input)
+}
+
+#[tauri::command]
+fn p2_delete_mcp(state: State<'_, DesktopState>, id: i64) -> Result<(), String> {
+    state.mcp.delete(id)
+}
+
+#[tauri::command]
+async fn p2_discover_mcp(
+    state: State<'_, DesktopState>,
+    id: i64,
+) -> Result<serde_json::Value, String> {
+    let service = Arc::clone(&state.mcp);
+    tauri::async_runtime::spawn_blocking(move || service.discover_tools(id))
+        .await
+        .map_err(|error| format!("MCP discovery worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p2_call_mcp(
+    state: State<'_, DesktopState>,
+    input: McpCallInput,
+) -> Result<serde_json::Value, String> {
+    let service = Arc::clone(&state.mcp);
+    tauri::async_runtime::spawn_blocking(move || service.call_tool(input))
+        .await
+        .map_err(|error| format!("MCP call worker failed: {error}"))?
+}
+
+#[tauri::command]
+fn p2_cancel_mcp(state: State<'_, DesktopState>, server_id: i64) -> Result<usize, String> {
+    state.mcp.cancel(server_id)
+}
+
+#[tauri::command]
+fn p2_list_tasks(state: State<'_, DesktopState>) -> Result<Vec<AgentTaskView>, String> {
+    state.agent.list()
+}
+
+#[tauri::command]
+async fn p2_create_task(
+    state: State<'_, DesktopState>,
+    input: CreateAgentTaskInput,
+) -> Result<AgentTaskView, String> {
+    let service = Arc::clone(&state.agent);
+    let planning_input = input.clone();
+    let task = tauri::async_runtime::spawn_blocking(move || service.begin(input))
+        .await
+        .map_err(|error| format!("agent worker failed: {error}"))??;
+    let worker = Arc::clone(&state.agent);
+    let task_id = task.id;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = worker.plan_and_execute(task_id, planning_input);
+    });
+    Ok(task)
+}
+
+#[tauri::command]
+fn p2_confirm_task(
+    state: State<'_, DesktopState>,
+    id: i64,
+    approve: bool,
+) -> Result<AgentTaskView, String> {
+    if approve
+        && !native_confirm_operation(&format!("Подтвердить изменяющий шаг задачи агента #{id}?"))
+    {
+        return state.agent.confirm(id, false);
+    }
+    state.agent.confirm(id, approve)
+}
+
+#[tauri::command]
+fn p2_cancel_task(state: State<'_, DesktopState>, id: i64) -> Result<(), String> {
+    state.agent.cancel(id)
+}
+
+#[tauri::command]
+fn p2_resume_task(state: State<'_, DesktopState>, id: i64) -> Result<AgentTaskView, String> {
+    state.agent.resume(id)
+}
+
+#[tauri::command]
+async fn p4_hardware() -> Result<HardwareReport, String> {
+    tauri::async_runtime::spawn_blocking(detect_hardware)
+        .await
+        .map_err(|error| format!("hardware worker failed: {error}"))
+}
+
+#[tauri::command]
+async fn p4_hardware_setup(state: State<'_, DesktopState>) -> Result<HardwareSetupView, String> {
+    let hardware = tauri::async_runtime::spawn_blocking(detect_hardware)
+        .await
+        .map_err(|error| format!("hardware worker failed: {error}"))?;
+    let selected_profile = {
+        let application = state
+            .core
+            .lock()
+            .map_err(|_| "Core state is unavailable".to_owned())?;
+        load_selected_profile(application.database())?
+    };
+    Ok(HardwareSetupView {
+        advice: recommend_hardware_profile(&hardware),
+        hardware,
+        selected_profile,
+    })
+}
+
+#[tauri::command]
+fn p4_save_hardware_profile(
+    state: State<'_, DesktopState>,
+    profile: Option<HardwareProfile>,
+) -> Result<(), String> {
+    let application = state
+        .core
+        .lock()
+        .map_err(|_| "Core state is unavailable".to_owned())?;
+    save_selected_profile(application.database(), profile)
+}
+
+#[tauri::command]
+fn p4_engines() -> Vec<EngineStatus> {
+    detect_engines(std::env::var("COMFYUI_URL").ok().as_deref())
+}
+
+#[tauri::command]
+fn p4_media_capability(state: State<'_, DesktopState>) -> MediaCapability {
+    state.media.capability()
+}
+
+#[tauri::command]
+async fn p4_media_convert(
+    state: State<'_, DesktopState>,
+    input: MediaConvertInput,
+) -> Result<serde_json::Value, String> {
+    let service = Arc::clone(&state.media);
+    tauri::async_runtime::spawn_blocking(move || service.transcode(input))
+        .await
+        .map_err(|error| format!("media worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p4_extract_frames(
+    state: State<'_, DesktopState>,
+    input: FrameExtractInput,
+) -> Result<serde_json::Value, String> {
+    let service = Arc::clone(&state.media);
+    tauri::async_runtime::spawn_blocking(move || service.extract_frames(input))
+        .await
+        .map_err(|error| format!("media worker failed: {error}"))?
+}
+
+#[tauri::command]
+fn p5_comfy_capability(state: State<'_, DesktopState>) -> serde_json::Value {
+    state.comfy.capability()
+}
+
+#[tauri::command]
+async fn p5_comfy_queue(state: State<'_, DesktopState>) -> Result<serde_json::Value, String> {
+    let service = Arc::clone(&state.comfy);
+    tauri::async_runtime::spawn_blocking(move || service.queue())
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn p5_comfy_submit(
+    state: State<'_, DesktopState>,
+    workflow: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let service = Arc::clone(&state.comfy);
+    tauri::async_runtime::spawn_blocking(move || service.submit(workflow))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn p5_comfy_history(
+    state: State<'_, DesktopState>,
+    prompt_id: String,
+) -> Result<serde_json::Value, String> {
+    let service = Arc::clone(&state.comfy);
+    tauri::async_runtime::spawn_blocking(move || service.history(&prompt_id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn p5_comfy_collect(
+    state: State<'_, DesktopState>,
+    prompt_id: String,
+) -> Result<uaw_core::comfy::ComfyOutputCollection, String> {
+    let service = Arc::clone(&state.comfy);
+    tauri::async_runtime::spawn_blocking(move || service.collect_outputs(&prompt_id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn p5_comfy_interrupt(state: State<'_, DesktopState>) -> Result<serde_json::Value, String> {
+    let service = Arc::clone(&state.comfy);
+    tauri::async_runtime::spawn_blocking(move || service.interrupt())
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn p9_blender_convert(
+    state: State<'_, DesktopState>,
+    input: ModelConvertInput,
+) -> Result<serde_json::Value, String> {
+    let service = Arc::clone(&state.external);
+    tauri::async_runtime::spawn_blocking(move || service.blender_convert(input))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn p9_freecad_step(
+    state: State<'_, DesktopState>,
+    input: ModelConvertInput,
+) -> Result<serde_json::Value, String> {
+    let service = Arc::clone(&state.external);
+    tauri::async_runtime::spawn_blocking(move || service.freecad_export_step(input))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn p1_send_message(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    input: SendMessageInput,
+) -> Result<SendMessageResult, String> {
+    let conversation_id = input.conversation_id;
+    let service = Arc::clone(&state.p1);
+    let cancel = service.reserve_cancellation(conversation_id)?;
+    let event_app = app.clone();
+    let worker_service = Arc::clone(&service);
+    let worker_cancel = Arc::clone(&cancel);
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        worker_service.send_message_with_cancellation(
+            input,
+            |delta| {
+                event_app
+                    .emit(
+                        "uaw://chat-delta",
+                        json!({"conversation_id": conversation_id, "delta": delta}),
+                    )
+                    .map_err(|error| format!("cannot emit chat delta: {error}"))
+            },
+            worker_cancel,
+        )
+    })
+    .await;
+    service.release_cancellation(conversation_id, &cancel);
+    let result = joined.map_err(|error| format!("chat worker failed: {error}"))?;
+    if let Err(error) = &result {
+        let _ = app.emit(
+            "uaw://chat-error",
+            json!({"conversation_id": conversation_id, "error": error}),
+        );
+    }
+    result
+}
+
+pub fn run() {
+    let builder = tauri::Builder::default()
+        .setup(|app| {
+            let application = P0Application::start().map_err(std::io::Error::other)?;
+            let p1 = Arc::new(
+                P1Service::open(application.storage_root()).map_err(std::io::Error::other)?,
+            );
+            let tools = Arc::new(
+                ToolGateway::open(application.storage_root()).map_err(std::io::Error::other)?,
+            );
+            let documents =
+                DocumentService::open(application.storage_root()).map_err(std::io::Error::other)?;
+            let agent = Arc::new(
+                AgentService::open(
+                    application.storage_root(),
+                    Arc::clone(&tools),
+                    Arc::clone(&p1),
+                )
+                .map_err(std::io::Error::other)?,
+            );
+            let mcp = Arc::new(
+                McpService::open(application.storage_root()).map_err(std::io::Error::other)?,
+            );
+            let media = Arc::new(
+                FfmpegService::open(application.storage_root()).map_err(std::io::Error::other)?,
+            );
+            let comfy = Arc::new(
+                ComfyService::from_environment_with_storage(application.storage_root())
+                    .map_err(std::io::Error::other)?,
+            );
+            let external = Arc::new(
+                ExternalEngineService::open(application.storage_root())
+                    .map_err(std::io::Error::other)?,
+            );
+            app.manage(DesktopState {
+                core: Mutex::new(application),
+                p1,
+                tools,
+                documents: Arc::new(documents),
+                agent,
+                mcp,
+                media,
+                comfy,
+                external,
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            p0_status,
+            p0_health,
+            p1_list_providers,
+            p1_save_provider,
+            p1_delete_provider,
+            p1_test_provider,
+            p1_available_models,
+            p1_list_conversations,
+            p1_create_conversation,
+            p1_update_conversation,
+            p1_delete_conversation,
+            p1_messages,
+            p1_generation_settings,
+            p1_save_generation_settings,
+            p1_cancel,
+            p1_send_message,
+            p2_list_tools,
+            p2_invoke_tool,
+            p2_confirm_tool,
+            p2_tool_history,
+            p3_list_documents,
+            p3_read_document,
+            p3_create_document,
+            p3_convert_document,
+            p2_list_mcp,
+            p2_save_mcp,
+            p2_delete_mcp,
+            p2_discover_mcp,
+            p2_call_mcp,
+            p2_cancel_mcp,
+            p2_list_tasks,
+            p2_create_task,
+            p2_confirm_task,
+            p2_cancel_task,
+            p2_resume_task,
+            p4_hardware,
+            p4_hardware_setup,
+            p4_save_hardware_profile,
+            p4_engines,
+            p4_media_capability,
+            p4_media_convert,
+            p4_extract_frames,
+            p5_comfy_capability,
+            p5_comfy_queue,
+            p5_comfy_submit,
+            p5_comfy_history,
+            p5_comfy_collect,
+            p5_comfy_interrupt,
+            p9_blender_convert,
+            p9_freecad_step
+        ]);
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("failed to build the UAW desktop shell");
+    app.run(|app_handle, event| {
+        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            if let Ok(mut application) = app_handle.state::<DesktopState>().core.lock() {
+                let _ = application.shutdown();
+            }
+        }
+    });
+}

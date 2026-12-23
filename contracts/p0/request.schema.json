@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uaw.local/contracts/p0/request.schema.json",
+  "title": "UAW P0 JSON-RPC request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["jsonrpc", "id", "method", "params"],
+  "properties": {
+    "jsonrpc": {"const": "2.0"},
+    "id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "method": {"enum": ["uaw.hello", "uaw.health", "uaw.shutdown"]},
+    "params": {"$ref": "params-version-1.0.schema.json"}
+  }
+}
+

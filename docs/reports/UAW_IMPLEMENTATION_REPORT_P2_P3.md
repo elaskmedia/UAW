@@ -1,0 +1,210 @@
+# UAW: итоговый отчёт о реализации и проверке (P2/P3 и адаптеры)
+
+**Дата:** 2026-12-23  
+**Ветка:** `main`  
+**HEAD:** `a93f564` (коммит не создавался)  
+**Статус:** частично реализованный продукт; P4–P10 полностью не завершены.
+
+## 1. Итог
+
+Сохранены и перепроверены P0 и P1. Поверх них реализованы:
+
+- P2: MCP Client/Server по stdio, discovery/call, planner на выбранном provider,
+  task state, checkpoints, подтверждение и отмена, история задач;
+- P3: creation/read/конвертация DOCX, ODT, XLSX, ODS, PPTX, ODP, TXT, Markdown,
+  CSV и ASCII-PDF;
+- P4-диагностика: Windows CIM CPU/GPU/RAM/disk и проверка наличия движков;
+- P5: реальный ComfyUI HTTP adapter только для loopback;
+- P8-часть: FFmpeg transcode/extract frames;
+- P9-часть: Blender model conversion и FreeCADCmd FCStd→STEP;
+- единый UI получил разделы «Документы», «Setup Center», MCP и задачи агента.
+
+Не реализованы полноценные Windows UI Automation/Playwright, медиа-очереди и
+история генерации, моды/модели изображений и музыки, подписанный Catalog System,
+Online Installer, Full/Custom Offline Pack, updater и rollback.
+
+## 2. Реализовано и проверено
+
+### P2
+
+- Встроенный MCP Server публикует только разрешённые Tool Gateway tools и не
+  публикует `command.execute`/`network.request`.
+- MCP Client запускает явно сохранённый процесс, выполняет initialize,
+  notifications/initialized, tools/list и tools/call. Аргументы MCP-серверов
+  хранятся в SQLite только как Windows DPAPI ciphertext (миграция 5).
+- Planner требует JSON-план, ограничивает шаги разрешёнными файловыми tools,
+  сохраняет план и checkpoints в SQLite.
+- Изменяющий шаг переводит задачу в `awaiting_confirmation`; подтверждение
+  одноразовое, привязано к сохранённому входу и защищено случайным 256-битным ID.
+- Перед выполнением действия запись намерения в `tool_audit` обязательна; при
+  ошибке записи операция не начинается.
+- `log_level` применяется при записи структурированных логов.
+
+### P3
+
+- ZIP/XML generation/readers для OOXML и ODF; UTF-8 для текстовых форматов;
+- round-trip тест подтверждает содержимое каждого из десяти расширений;
+- конвертация использует извлечённый текст и запрещает path traversal;
+- запись идёт через временный файл с резервной копией и откатом при сбое
+  переименования.
+
+Ограничение: форматирование, таблицы как rich objects, диаграммы, графики,
+шаблоны, формулы и lossless conversion отсутствуют. PDF поддерживает только
+ASCII и одну страницу; для Unicode возвращается явная ошибка.
+
+### P4, P5, P8, P9
+
+- Hardware probe использует Win32 CIM; при ошибке возвращает fallback с
+  предупреждением, не выдумывает объём RAM/VRAM.
+- ComfyUI adapter: system_stats/queue/submit/history/interrupt; URL разрешён только
+  для localhost/127.0.0.1/::1, proxy отключён.
+- FFmpeg adapter: фиксированные операции transcode и frame extraction без shell.
+- Blender/FreeCADCmd используют фиксированные скрипты и относительные пути внутри
+  `artifacts`; отсутствие исполняемого файла является ошибкой доступности.
+
+## 3. Реализовано, но не проверено на реальном движке
+
+- ComfyUI workflow/history/interrupt на запущенном ComfyUI.
+- FFmpeg transcode и frame extraction на медиафайлах.
+- Blender import/export и FreeCADCmd FCStd→STEP на реальных моделях.
+- Windows CIM hardware query на различных GPU/дисках.
+- Planner/task completion через реальный Cloud API или установленную LLM.
+
+Причина: в среде не было API-ключа и не обнаружены ffmpeg, blender, FreeCADCmd;
+ComfyUI endpoint не настроен. Поведение отсутствия движка проверено тестами.
+
+## 4. Не реализовано
+
+- P6: Windows UI Automation, mouse/keyboard, screenshots/window control, Playwright,
+  browser tabs/forms/files.
+- P7: STT/TTS, speech recognition/generation, source separation, music generation.
+- P5 queue/models/LoRA/ControlNet/inpaint/outpaint.
+- P8 video generation and editing; доступен только FFmpeg transducer.
+- P9 text generation of models/parametric workflows и viewer.
+- P10 Online/Full/Custom installer, signatures, updates, rollback.
+- Models/Engines/Plugins/Compatibility Catalog System.
+- P2 CLI и HTTP API, полный retry и восстановление активной задачи после падения
+  процесса; MCP-сессия создаётся заново для каждой операции.
+- Graceful timeout/cancellation для зависшего MCP child process и planner call.
+
+## 5. Тесты
+
+Выполнено на Windows 11 x64:
+
+- `cargo fmt --all -- --check` — успешно;
+- `cargo clippy --workspace --all-targets -- -D warnings` — успешно после миграции 5
+  и DPAPI-защиты MCP;
+- `cargo test --workspace --all-targets --locked -- --test-threads=1` — 42 теста
+  прошли: 31 unit `uaw-core`, 1 application integration, 2 process integration,
+  8 runtime integration;
+- Python `unittest` — 11/11;
+- `npm run typecheck` — успешно;
+- `npm run build` — production Vite build успешен;
+- `npm run tauri build` — Release EXE создан;
+- Release smoke после hardening: процесс стартовал, был активен, штатно закрыт,
+  exit code 0; свежая БД применила миграции 1–5 и записала ненулевые checksums.
+- Release Desktop EXE имеет размер 15 108 608 байт.
+
+Тесты не подменяют реальные Cloud/Local LLM, ComfyUI, FFmpeg, Blender и FreeCAD
+проверки.
+
+## 6. Безопасность
+
+Подтверждено и исправлено:
+
+- approval ID теперь берётся из Windows BCrypt system RNG;
+- аудит намерения выполняется до side effect (fail-closed);
+- MCP args шифруются DPAPI;
+- пути документов/медиа/моделей проверяются StorageRoot и reject traversal;
+- MCP запрещённые tools не публикуются;
+- Local Mode и loopback ComfyUI не делают неявный Cloud запрос.
+
+Остаточные проблемы:
+
+- **High:** MCP servers и внешние движки получают права текущего пользователя
+  Windows, не изолированы AppContainer/restricted token; вредоносный model file
+  может эксплуатировать парсер upstream-движка.
+- **High:** подтверждение проходит через Tauri command; скомпрометированный
+  renderer может нажать подтверждение. Отдельный protected desktop channel не
+  реализован.
+- **Medium:** блокирующее чтение MCP stdout не имеет timeout/ограничения размера
+  ответа; зависший сервер может удерживать worker.
+- **Medium:** Path validation не является handle-based File Broker; TOCTOU между
+  проверкой и open остаётся.
+- **Medium:** журнал пишет ошибки write/flush best-effort; fail-closed применён к
+  tool_audit, но не ко всем application logs.
+- **Medium:** миграции не содержат checksums; StorageRoot move не реализован.
+- **Low:** перезапись документа использует `.uaw-old` backup и удаляет его после
+  успешного rename без fsync; после сбоя питания возможны потерянные временные
+  файлы.
+
+Критических дефектов, подтверждённых тестами, нет. Это не означает отсутствия
+критических рисков в непроверенных внешних движках и генеративных моделях.
+
+## 7. Запуск
+
+Из корня `D:\AI Projects\UAW`:
+
+```powershell
+npm --prefix apps/desktop run tauri build
+.\target\release\uaw-desktop.exe
+```
+
+Для изоляции данных: задать абсолютный `UAW_DATA_ROOT`. Без него используется
+`%LOCALAPPDATA%\UAW`. Внешние нативные движки должны быть установлены отдельно и
+найдены в PATH; ComfyUI задаётся loopback-переменной `COMFYUI_URL`.
+
+## 8. Артефакты
+
+- Release EXE: `D:\AI Projects\UAW\target\release\uaw-desktop.exe`.
+- MCP stdio server: `D:\AI Projects\UAW\target\release\uaw-mcp-server.exe`
+  (2 363 904 байта).
+- Installer: отсутствует.
+- Full Offline Pack: отсутствует.
+- Custom Offline Pack: отсутствует.
+- Этот отчёт: `docs/reports/UAW_FINAL_IMPLEMENTATION_AND_AUDIT.md`.
+- Git: HEAD `a93f564`, изменения остаются в рабочем дереве; не staged, коммиты не
+  создавались.
+
+## 9. Точка продолжения
+
+1. Утвердить политику sandbox/restricted token для MCP и внешних движков.
+2. Добавить отмену активного MCP call и persistent session lifecycle.
+3. Завершить P3 rich-объекты и Unicode PDF через выбранный офисный/PDF engine.
+4. Реализовать P6, P7 и полные очереди P5/P8; затем подписанный catalog,
+   installer, Offline Packs, update/rollback.
+
+## 10. Hardening-итерация
+
+Дополнительно реализованы:
+
+- MCP timeout 15 секунд для control и 120 секунд для tools/call, лимит ответа
+  1 MiB, отдельный reader thread и kill-on-close Job Object для дочернего MCP;
+- нативное подтверждение опасных внутренних операций через Windows MessageBox,
+  окончательное решение больше не передаётся renderer как доверенный boolean;
+- проверка фактического пути открытого файлового handle через
+  `GetFinalPathNameByHandleW`; truncation выполняется после проверки handle;
+- SHA-256 checksums SQL-миграций с отказом открытия при расхождении;
+- автоматическое восстановление `planned/running` задач с последнего completed
+  checkpoint, ограниченный retry читающих project tools и команда resume в UI.
+
+Архитектурное основание: ADR-016.
+
+### Статус функций
+
+| Функция | Статус |
+|---|---|
+| P0 IPC/SQLite/runtime/process manager | Implemented and verified |
+| P1 чат, Local/Cloud, streaming, DPAPI | Implemented and verified; внешний provider не проверен |
+| Tool Gateway и approval/audit | Implemented and verified |
+| MCP stdio client/server | Implemented; timeout/limit/process lifetime verified тестами, реальный внешний MCP не проверен |
+| Planner/checkpoints/recovery | Implemented and partially verified; реальная LLM и crash recovery UI не проверены |
+| Документы P3 round-trip | Implemented and verified собственным reader |
+| Rich-документы, диаграммы, Unicode PDF | Not implemented |
+| Hardware CIM diagnostics | Implemented but not fully verified на реальном оборудовании |
+| ComfyUI/FFmpeg/Blender/FreeCAD adapters | Partially implemented; нет движков для end-to-end проверки |
+| MCP/AppContainer sandbox внешних движков | Not implemented |
+| File Broker для удаления и внешних парсеров | Partially implemented |
+| P6 UI Automation/Playwright | Not implemented |
+| P7 audio/music | Not implemented |
+| Catalog, Installer, Offline Packs, update/rollback | Not implemented |

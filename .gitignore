@@ -3,6 +3,8 @@
 /dist/
 /build/
 /out/
+/apps/desktop/dist/
+/apps/desktop/src-tauri/gen/schemas/
 
 # Frontend
 node_modules/
@@ -16,6 +18,9 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+
+# Local Codex configuration
+.codex/
 
 # Local configuration and secrets
 .env
