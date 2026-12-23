@@ -338,5 +338,6 @@
   "hw.profileTitle": "Profil matériel",
   "hw.autoOption": "Automatique",
   "hw.notFormed": "non formé",
-  "monitor.unavailableTitle": "Surveillance indisponible"
+  "monitor.unavailableTitle": "Surveillance indisponible",
+  "splash.loading": "Chargement de l’espace de travail…"
 }

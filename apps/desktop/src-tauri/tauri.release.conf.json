@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "elask",
+    "shortDescription": "Universal AI Workstation",
+    "longDescription": "UAW — a free desktop workspace for local and cloud AI models, documents, tools and external engines.",
+    "licenseFile": "../../../LICENSE",
+    "resources": {
+      "../../../target/runtime-bundle/": ""
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

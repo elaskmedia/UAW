@@ -338,5 +338,6 @@
   "hw.profileTitle": "Hardware profile",
   "hw.autoOption": "Automatic",
   "hw.notFormed": "not formed",
-  "monitor.unavailableTitle": "Monitoring unavailable"
+  "monitor.unavailableTitle": "Monitoring unavailable",
+  "splash.loading": "Loading the workspace…"
 }

@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { APP_INFO, SUPPORT } from "./branding";
+import { BrandMark, SplashScreen, type SplashPhase } from "./BrandAnimation";
 import { Icon } from "./Icon";
 import { SystemMonitor } from "./SystemMonitor";
 import { LANGUAGES, useI18n } from "./i18n";
@@ -242,6 +243,7 @@ function App() {
   const [cloudKey, setCloudKey] = useState("");
   const [cloudModel, setCloudModel] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [splashPhase, setSplashPhase] = useState<SplashPhase>("visible");
   const selectedIdRef = useRef<number | null>(null);
 
   const active = useMemo(() => conversations.find((item) => item.id === selectedId) ?? null, [conversations, selectedId]);
@@ -281,7 +283,17 @@ function App() {
   }, [theme]);
 
   useEffect(() => {
-    void bootstrap();
+    let disposed = false;
+    let leaveTimer = 0;
+    let minimumTimer = 0;
+    const minimum = new Promise<void>((resolve) => {
+      minimumTimer = window.setTimeout(resolve, 1500);
+    });
+    void Promise.all([bootstrap(), minimum]).finally(() => {
+      if (disposed) return;
+      setSplashPhase("leaving");
+      leaveTimer = window.setTimeout(() => setSplashPhase("hidden"), 340);
+    });
     let unlistenDelta: (() => void) | undefined;
     let unlistenError: (() => void) | undefined;
     let unlistenInstall: (() => void) | undefined;
@@ -296,7 +308,12 @@ function App() {
     void listen<InstallProgress>("uaw://install-progress", (event) => {
       setInstallProgress(event.payload);
     }).then((fn) => { unlistenInstall = fn; });
-    return () => { unlistenDelta?.(); unlistenError?.(); unlistenInstall?.(); };
+    return () => {
+      disposed = true;
+      window.clearTimeout(minimumTimer);
+      window.clearTimeout(leaveTimer);
+      unlistenDelta?.(); unlistenError?.(); unlistenInstall?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -838,9 +855,14 @@ function App() {
   }
 
   return (
-    <div className="app-shell">
+    <>
+    <SplashScreen phase={splashPhase} />
+    <div className="app-shell" aria-hidden={splashPhase === "visible" ? true : undefined}>
       <aside className="sidebar">
-        <div className="brand brand-logo"><img className="brand-wordmark" src={uawLogo} alt="UAW — Universal AI Workstation" /></div>
+        <div className="brand brand-logo">
+          <BrandMark />
+          <div className="brand-copy"><strong>UAW</strong><span>LOCAL AI AGENT</span></div>
+        </div>
         {hasEnabledProvider ? (
           <>
             <button className="primary wide" onClick={() => void createConversation()} disabled={busyAction === "create"}>{t("sidebar.newChat")}</button>
@@ -1298,6 +1320,7 @@ function App() {
         </div>
       ) : null}
     </div>
+    </>
   );
 }
 

@@ -338,5 +338,6 @@
   "hw.profileTitle": "हार्डवेयर प्रोफ़ाइल",
   "hw.autoOption": "स्वचालित",
   "hw.notFormed": "नहीं बनाई गई",
-  "monitor.unavailableTitle": "निगरानी उपलब्ध नहीं"
+  "monitor.unavailableTitle": "निगरानी उपलब्ध नहीं",
+  "splash.loading": "कार्यक्षेत्र लोड हो रहा है…"
 }

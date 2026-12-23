@@ -338,5 +338,6 @@
   "hw.profileTitle": "Perfil de hardware",
   "hw.autoOption": "Automático",
   "hw.notFormed": "não formado",
-  "monitor.unavailableTitle": "Monitoramento indisponível"
+  "monitor.unavailableTitle": "Monitoramento indisponível",
+  "splash.loading": "Carregando o ambiente de trabalho…"
 }

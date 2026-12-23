@@ -338,5 +338,6 @@
   "hw.profileTitle": "হার্ডওয়্যার প্রোফাইল",
   "hw.autoOption": "স্বয়ংক্রিয়",
   "hw.notFormed": "তৈরি হয়নি",
-  "monitor.unavailableTitle": "পর্যবেক্ষণ অনুপলব্ধ"
+  "monitor.unavailableTitle": "পর্যবেক্ষণ অনুপলব্ধ",
+  "splash.loading": "কর্মক্ষেত্র লোড হচ্ছে…"
 }

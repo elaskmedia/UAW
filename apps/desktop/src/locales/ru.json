@@ -338,5 +338,6 @@
   "hw.profileTitle": "Профиль оборудования",
   "hw.autoOption": "Автоматически",
   "hw.notFormed": "не сформирована",
-  "monitor.unavailableTitle": "Мониторинг недоступен"
+  "monitor.unavailableTitle": "Мониторинг недоступен",
+  "splash.loading": "Загружаем окружение…"
 }

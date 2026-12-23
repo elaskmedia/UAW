@@ -592,6 +592,7 @@ async fn p1_send_message(
 pub fn run() {
     let builder = tauri::Builder::default()
         .setup(|app| {
+            configure_bundled_runtime(app.handle());
             let application = P0Application::start().map_err(std::io::Error::other)?;
             let p1 = Arc::new(
                 P1Service::open(application.storage_root()).map_err(std::io::Error::other)?,
@@ -703,4 +704,18 @@ pub fn run() {
             }
         }
     });
+}
+
+fn configure_bundled_runtime(app: &tauri::AppHandle) {
+    let Ok(resource_dir) = app.path().resource_dir() else {
+        return;
+    };
+    let python = resource_dir.join("python").join("python.exe");
+    if python.is_file() {
+        std::env::set_var("UAW_PYTHON_EXECUTABLE", &python);
+    }
+    let orchestrator = resource_dir.join("orchestrator");
+    if orchestrator.join("uaw_orchestrator").is_dir() {
+        std::env::set_var("UAW_ORCHESTRATOR_SOURCE", &orchestrator);
+    }
 }

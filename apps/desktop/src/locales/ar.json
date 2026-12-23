@@ -338,5 +338,6 @@
   "hw.profileTitle": "ملف تعريف العتاد",
   "hw.autoOption": "تلقائي",
   "hw.notFormed": "غير مُنشأ",
-  "monitor.unavailableTitle": "المراقبة غير متاحة"
+  "monitor.unavailableTitle": "المراقبة غير متاحة",
+  "splash.loading": "جارٍ تحميل مساحة العمل…"
 }

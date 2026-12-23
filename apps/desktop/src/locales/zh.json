@@ -338,5 +338,6 @@
   "hw.profileTitle": "硬件配置",
   "hw.autoOption": "自动",
   "hw.notFormed": "未生成",
-  "monitor.unavailableTitle": "监控不可用"
+  "monitor.unavailableTitle": "监控不可用",
+  "splash.loading": "正在加载工作环境…"
 }
