@@ -3,11 +3,12 @@ use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, RunEvent, State};
 use uaw_core::agent::{AgentService, AgentTaskView, CreateAgentTaskInput};
 use uaw_core::comfy::ComfyService;
+use uaw_core::components::{components, install_component, ComponentInstallResult, ComponentSpec};
 use uaw_core::documents::{
     ConvertDocumentInput, CreateDocumentInput, DocumentContent, DocumentInfo, DocumentService,
 };
 use uaw_core::external_engines::{ExternalEngineService, ModelConvertInput};
-use uaw_core::hardware::{detect_engines, detect_hardware, EngineStatus, HardwareReport};
+use uaw_core::hardware::{detect_engines_with_root, detect_hardware, EngineStatus, HardwareReport};
 use uaw_core::hardware_profile::{
     load_selected_profile, recommend_hardware_profile, save_selected_profile, HardwareProfile,
     HardwareSetupView,
@@ -390,8 +391,46 @@ fn p4_save_hardware_profile(
 }
 
 #[tauri::command]
-fn p4_engines() -> Vec<EngineStatus> {
-    detect_engines(std::env::var("COMFYUI_URL").ok().as_deref())
+fn p4_engines(state: State<'_, DesktopState>) -> Result<Vec<EngineStatus>, String> {
+    let storage_root = state
+        .core
+        .lock()
+        .map_err(|_| "Core state is unavailable".to_owned())?
+        .storage_root()
+        .to_path_buf();
+    Ok(detect_engines_with_root(
+        Some(&storage_root),
+        std::env::var("COMFYUI_URL").ok().as_deref(),
+    ))
+}
+
+#[tauri::command]
+fn p5_components_catalog() -> Vec<ComponentSpec> {
+    components()
+}
+
+#[tauri::command]
+async fn p5_component_install(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    component: String,
+    variant: Option<String>,
+) -> Result<ComponentInstallResult, String> {
+    let storage_root = {
+        let core = state
+            .core
+            .lock()
+            .map_err(|_| "Core state is unavailable".to_owned())?;
+        core.storage_root().to_path_buf()
+    };
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        install_component(&storage_root, &component, variant.as_deref(), |progress| {
+            let _ = handle.emit("uaw://install-progress", &progress);
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -633,6 +672,8 @@ pub fn run() {
             p5_comfy_history,
             p5_comfy_collect,
             p5_comfy_interrupt,
+            p5_components_catalog,
+            p5_component_install,
             p9_blender_convert,
             p9_freecad_step
         ]);

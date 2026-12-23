@@ -1,4 +1,4 @@
-use crate::hardware::find_in_path;
+use crate::hardware::{find_in_path, find_managed_engine};
 use crate::process::{
     mark_low_integrity_dir, run_bounded, sandboxed_environment, ProcessOutput, ProcessSpec,
     SandboxPolicy,
@@ -55,7 +55,8 @@ impl FfmpegService {
             .map_err(|error| format!("create sandbox temp directory: {error}"))?;
         mark_low_integrity_dir(&sandbox_temp)
             .map_err(|error| format!("prepare sandbox temp directory: {error}"))?;
-        let executable = find_in_path(&["ffmpeg.exe", "ffmpeg"]);
+        let executable = find_managed_engine(storage_root, "ffmpeg", &["ffmpeg.exe", "ffmpeg"])
+            .or_else(|| find_in_path(&["ffmpeg.exe", "ffmpeg"]));
         Ok(Self {
             root,
             executable,

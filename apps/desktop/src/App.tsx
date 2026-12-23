@@ -8,6 +8,12 @@ type ProviderKind = "ollama" | "openai_compatible";
 
 type OllamaEnsure = { installed: boolean; running: boolean; started: boolean; executable: string | null; detail: string };
 type InstallProgress = { component: string; phase: string; downloaded: number; total: number | null; message: string };
+type ComponentVariant = { id: string; label: string; url: string; sha256: string; size_bytes: number };
+type ComponentSpec = { id: string; name: string; description: string; version: string; homepage: string; note: string; variants: ComponentVariant[] };
+type ComponentInstallResult = { id: string; version: string; path: string; executable: string | null; already_installed: boolean; bytes: number };
+
+const formatSize = (bytes: number) => (bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(1)} ГБ` : `${Math.round(bytes / 1048576)} МБ`);
+const progressPercent = (value: InstallProgress | null) => (value && value.total ? Math.min(100, Math.round((value.downloaded / value.total) * 100)) : 0);
 
 type Provider = {
   id: number;
@@ -241,6 +247,10 @@ function App() {
   const [wizardNote, setWizardNote] = useState<string | null>(null);
   const [ollamaMissing, setOllamaMissing] = useState(false);
   const [installProgress, setInstallProgress] = useState<InstallProgress | null>(null);
+  const [componentCatalog, setComponentCatalog] = useState<ComponentSpec[]>([]);
+  const [componentChoice, setComponentChoice] = useState<Record<string, string>>({});
+  const [componentBusy, setComponentBusy] = useState<string | null>(null);
+  const [componentNotes, setComponentNotes] = useState<Record<string, string>>({});
   const [cloudPreset, setCloudPreset] = useState("openai");
   const [cloudKey, setCloudKey] = useState("");
   const [cloudModel, setCloudModel] = useState("");
@@ -267,6 +277,7 @@ function App() {
     void invoke<EngineStatus[]>("p4_engines").then(setEngines).catch(() => undefined);
     void invoke<MediaCapability>("p4_media_capability").then(setMediaCapability).catch(() => undefined);
     void invoke<ComfyCapability>("p5_comfy_capability").then(setComfyCapability).catch(() => undefined);
+    void invoke<ComponentSpec[]>("p5_components_catalog").then(setComponentCatalog).catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -816,6 +827,29 @@ function App() {
     }
   }
 
+  function recommendedVariant(comp: ComponentSpec): string {
+    if (comp.id !== "comfyui") return comp.variants[0].id;
+    const gpus = hardware?.gpus ?? [];
+    const hasVendor = (vendor: number) => gpus.some((gpu) => gpu.vendor_id === vendor);
+    const pick = hasVendor(0x10de) ? "nvidia" : hasVendor(0x1002) ? "amd" : hasVendor(0x8086) ? "intel" : "nvidia";
+    return comp.variants.some((item) => item.id === pick) ? pick : comp.variants[0].id;
+  }
+
+  async function installComponent(comp: ComponentSpec) {
+    const variant = componentChoice[comp.id] ?? recommendedVariant(comp);
+    setComponentBusy(comp.id); setInstallProgress(null); setError(null);
+    setComponentNotes((notes) => ({ ...notes, [comp.id]: "" }));
+    try {
+      const result = await invoke<ComponentInstallResult>("p5_component_install", { component: comp.id, variant });
+      setEngines(await invoke<EngineStatus[]>("p4_engines"));
+      setComponentNotes((notes) => ({ ...notes, [comp.id]: result.already_installed ? "Уже установлено" : `Готово: ${result.executable ?? result.path}` }));
+    } catch (reason) {
+      setComponentNotes((notes) => ({ ...notes, [comp.id]: `Не удалось установить: ${String(reason)}` }));
+    } finally {
+      setComponentBusy(null); setInstallProgress(null);
+    }
+  }
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -1084,7 +1118,44 @@ function App() {
 
         {view === "setup" ? (
           <div className="page-scroll">
-            <div className="section-heading"><div><h2>Оборудование и внешние движки</h2><p>Диагностика только сообщает фактически доступные компоненты. Отсутствующие программы не считаются установленными; автоматическая загрузка движков в этой сборке не выполняется.</p></div><button className="primary" onClick={() => void loadHardware()} disabled={busyAction === "hardware"}>Обновить диагностику</button></div>
+            <div className="section-heading"><div><h2>Оборудование и внешние движки</h2><p>Диагностика показывает фактически доступные программы. Отсутствующие движки можно установить ниже из каталога: UAW скачает официальный архив, сверит SHA-256 и распакует его без прав администратора.</p></div><button className="primary" onClick={() => void loadHardware()} disabled={busyAction === "hardware"}>Обновить диагностику</button></div>
+            <div className="panel">
+              <h2>Компоненты</h2>
+              <p className="muted">Версии, ссылки и контрольные суммы зафиксированы в каталоге UAW. После загрузки файл проверяется по SHA-256; при несовпадении установка отменяется. Всё ставится в папку данных UAW.</p>
+              <div className="component-grid">
+                {componentCatalog.map((comp) => {
+                  const installed = engines.find((engine) => engine.id === comp.id)?.available ?? false;
+                  const busy = componentBusy === comp.id;
+                  const variant = componentChoice[comp.id] ?? recommendedVariant(comp);
+                  const shown = comp.variants.find((item) => item.id === variant) ?? comp.variants[0];
+                  const percent = progressPercent(installProgress);
+                  return (
+                    <article className="component-card" key={comp.id}>
+                      <div className="card-top"><strong>{comp.name}</strong><span className={`badge ${installed ? "local" : ""}`}>{installed ? "установлено" : "не установлено"}</span></div>
+                      <p className="muted">{comp.description}</p>
+                      <p className="muted small">{comp.note}</p>
+                      {comp.variants.length > 1 ? (
+                        <label>Вариант
+                          <select value={variant} onChange={(event) => setComponentChoice((choices) => ({ ...choices, [comp.id]: event.target.value }))} disabled={busy}>
+                            {comp.variants.map((item) => <option key={item.id} value={item.id}>{item.label} · {formatSize(item.size_bytes)}</option>)}
+                          </select>
+                        </label>
+                      ) : <p className="muted small">Размер загрузки: {formatSize(shown.size_bytes)}</p>}
+                      <button className={installed ? "secondary" : "primary"} onClick={() => void installComponent(comp)} disabled={busy || installed}>
+                        {busy ? "Устанавливаем…" : installed ? "Установлено" : `Установить · ${formatSize(shown.size_bytes)}`}
+                      </button>
+                      {busy && installProgress ? (
+                        <div className="install-progress">
+                          <div className="install-bar"><span style={{ width: `${percent}%` }} /></div>
+                          <span className="muted">{installProgress.message} · {percent}%</span>
+                        </div>
+                      ) : null}
+                      {componentNotes[comp.id] ? <p className="muted small">{componentNotes[comp.id]}</p> : null}
+                    </article>
+                  );
+                })}
+              </div>
+            </div>
             {hardware ? (
               <div className="panel">
                 <h2>{hardware.os_name} · {hardware.architecture}</h2>

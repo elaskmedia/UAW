@@ -1,4 +1,4 @@
-use crate::hardware::find_in_path;
+use crate::hardware::{find_in_path, find_managed_engine};
 use crate::process::{
     mark_low_integrity_dir, run_bounded, sandboxed_environment, ProcessOutput, ProcessSpec,
     SandboxPolicy,
@@ -44,8 +44,9 @@ impl ExternalEngineService {
     }
 
     pub fn blender_convert(&self, input: ModelConvertInput) -> Result<Value, String> {
-        let executable = find_in_path(&["blender.exe", "blender"])
-            .ok_or_else(|| "Blender не найден в PATH".to_owned())?;
+        let executable = find_managed_engine(self.root.canonical(), "blender", &["blender.exe", "blender"])
+            .or_else(|| find_in_path(&["blender.exe", "blender"]))
+            .ok_or_else(|| "Blender не найден: установите его в разделе «Оборудование и движки» или добавьте в PATH".to_owned())?;
         let source = self.resolve_existing(&input.source)?;
         let destination = self.resolve_output(&input.destination)?;
         let source_kind = extension(&source)?;
@@ -84,8 +85,9 @@ impl ExternalEngineService {
     }
 
     pub fn freecad_export_step(&self, input: ModelConvertInput) -> Result<Value, String> {
-        let executable = find_in_path(&["FreeCADCmd.exe", "freecadcmd.exe", "freecadcmd"])
-            .ok_or_else(|| "FreeCADCmd не найден в PATH".to_owned())?;
+        let executable = find_managed_engine(self.root.canonical(), "freecad", &["FreeCADCmd.exe", "freecadcmd.exe", "freecadcmd"])
+            .or_else(|| find_in_path(&["FreeCADCmd.exe", "freecadcmd.exe", "freecadcmd"]))
+            .ok_or_else(|| "FreeCADCmd не найден: установите FreeCAD в разделе «Оборудование и движки» или добавьте в PATH".to_owned())?;
         let source = self.resolve_existing(&input.source)?;
         let destination = self.resolve_output(&input.destination)?;
         if extension(&source)? != "fcstd" || extension(&destination)? != "step" {

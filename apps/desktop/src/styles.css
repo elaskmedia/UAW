@@ -253,3 +253,11 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .install-bar span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(135deg, #3d7ef0, #7658f5); transition: width .2s ease; }
 .nav-soon { display: flex; align-items: center; gap: 9px; padding: 8px 10px; color: var(--muted); font-size: 13px; }
 .nav-soon .soon-badge { margin-left: auto; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 10px; white-space: nowrap; }
+
+/* Component catalog */
+.component-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; margin-top: 12px; }
+.component-card { display: flex; flex-direction: column; gap: 8px; padding: 16px; border: 1px solid var(--border); border-radius: 16px; background: var(--bg-soft); }
+.component-card p { margin: 0; }
+.component-card .small { font-size: 12px; }
+.component-card .badge { white-space: nowrap; }
+.component-card label { display: grid; gap: 5px; color: var(--muted); font-size: 12px; }

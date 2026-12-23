@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod comfy;
+pub mod components;
 pub mod config;
 pub mod db;
 pub mod documents;

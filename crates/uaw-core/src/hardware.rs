@@ -911,12 +911,39 @@ function Read-UawCim([string]$ClassName, [string]$Filter = '') {
 use windows_hardware::detect_windows_hardware;
 
 pub fn detect_engines(comfyui_url: Option<&str>) -> Vec<EngineStatus> {
+    detect_engines_with_root(None, comfyui_url)
+}
+
+/// Как `detect_engines`, но дополнительно ищет движки, установленные UAW
+/// в `<storage_root>/engines/<id>`.
+pub fn detect_engines_with_root(
+    storage_root: Option<&Path>,
+    comfyui_url: Option<&str>,
+) -> Vec<EngineStatus> {
     let mut result = vec![
-        executable_status("ffmpeg", "audio/video", &["ffmpeg.exe"]),
-        executable_status("blender", "3d", &["blender.exe"]),
-        executable_status("freecad", "cad", &["FreeCADCmd.exe", "freecadcmd.exe"]),
-        executable_status("python", "runtime", &["python.exe"]),
-        executable_status("node", "browser", &["node.exe"]),
+        executable_status(
+            "ffmpeg",
+            Some("ffmpeg"),
+            storage_root,
+            "audio/video",
+            &["ffmpeg.exe"],
+        ),
+        executable_status(
+            "blender",
+            Some("blender"),
+            storage_root,
+            "3d",
+            &["blender.exe"],
+        ),
+        executable_status(
+            "freecad",
+            Some("freecad"),
+            storage_root,
+            "cad",
+            &["FreeCADCmd.exe", "freecadcmd.exe"],
+        ),
+        executable_status("python", None, storage_root, "runtime", &["python.exe"]),
+        executable_status("node", None, storage_root, "browser", &["node.exe"]),
     ];
     result.push(match comfyui_url.map(str::trim).filter(|value| !value.is_empty()) {
         Some(url) => EngineStatus {
@@ -931,8 +958,18 @@ pub fn detect_engines(comfyui_url: Option<&str>) -> Vec<EngineStatus> {
     result
 }
 
-fn executable_status(id: &str, capability: &str, names: &[&str]) -> EngineStatus {
-    let found = find_in_path(names);
+fn executable_status(
+    id: &str,
+    component: Option<&str>,
+    storage_root: Option<&Path>,
+    capability: &str,
+    names: &[&str],
+) -> EngineStatus {
+    let managed = match (storage_root, component) {
+        (Some(root), Some(component_id)) => find_managed_engine(root, component_id, names),
+        _ => None,
+    };
+    let found = managed.or_else(|| find_in_path(names));
     EngineStatus {
         id: id.to_owned(),
         capability: capability.to_owned(),
@@ -959,6 +996,45 @@ pub fn find_in_path(names: &[&str]) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Ищет исполняемый файл движка, установленного UAW в
+/// `<storage_root>/engines/<component>/...` (глубина до 5 уровней).
+pub fn find_managed_engine(
+    storage_root: &Path,
+    component: &str,
+    names: &[&str],
+) -> Option<PathBuf> {
+    fn walk(dir: &Path, names: &[&str], depth: usize) -> Option<PathBuf> {
+        if depth == 0 {
+            return None;
+        }
+        let entries = std::fs::read_dir(dir).ok()?;
+        let mut subdirs = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                if let Some(file_name) = path.file_name().and_then(|value| value.to_str()) {
+                    if names
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(file_name))
+                    {
+                        return Some(path);
+                    }
+                }
+            } else if path.is_dir() {
+                subdirs.push(path);
+            }
+        }
+        subdirs.sort();
+        for subdir in subdirs {
+            if let Some(found) = walk(&subdir, names, depth - 1) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    walk(&storage_root.join("engines").join(component), names, 5)
 }
 
 pub fn resolve_executable(path: &Path) -> Result<PathBuf, String> {

@@ -23,7 +23,7 @@ pub struct InstallProgress {
     pub message: String,
 }
 
-fn download_file<F: FnMut(u64, Option<u64>)>(
+pub(crate) fn download_file<F: FnMut(u64, Option<u64>)>(
     url: &str,
     target: &Path,
     mut on_progress: F,
