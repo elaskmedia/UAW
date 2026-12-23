@@ -246,3 +246,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
   .chat-toolbar { padding-left: 18px; padding-right: 18px; }
   .wizard-grid { grid-template-columns: 1fr; }
 }
+
+/* Install progress and roadmap badges */
+.install-progress { display: grid; gap: 5px; font-size: 12px; }
+.install-bar { height: 8px; overflow: hidden; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-soft); }
+.install-bar span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(135deg, #3d7ef0, #7658f5); transition: width .2s ease; }
+.nav-soon { display: flex; align-items: center; gap: 9px; padding: 8px 10px; color: var(--muted); font-size: 13px; }
+.nav-soon .soon-badge { margin-left: auto; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 10px; white-space: nowrap; }

@@ -6,6 +6,7 @@ pub mod documents;
 pub mod external_engines;
 pub mod hardware;
 pub mod hardware_profile;
+pub mod installer;
 pub mod logging;
 pub mod mcp;
 pub mod media;

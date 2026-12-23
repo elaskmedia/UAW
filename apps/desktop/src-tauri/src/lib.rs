@@ -12,6 +12,7 @@ use uaw_core::hardware_profile::{
     load_selected_profile, recommend_hardware_profile, save_selected_profile, HardwareProfile,
     HardwareSetupView,
 };
+use uaw_core::installer::install_ollama;
 use uaw_core::mcp::{McpCallInput, McpServerView, McpService, SaveMcpServerInput};
 use uaw_core::media::{FfmpegService, FrameExtractInput, MediaCapability, MediaConvertInput};
 use uaw_core::ollama_setup::{ensure_ollama, OllamaEnsure};
@@ -77,6 +78,31 @@ fn p1_test_provider(state: State<'_, DesktopState>, id: i64) -> Result<String, S
 
 #[tauri::command]
 async fn p1_ollama_ensure() -> Result<OllamaEnsure, String> {
+    tauri::async_runtime::spawn_blocking(ensure_ollama)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn p1_ollama_install(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<OllamaEnsure, String> {
+    let storage_root = {
+        let core = state
+            .core
+            .lock()
+            .map_err(|_| "Core state is unavailable".to_owned())?;
+        core.storage_root().to_path_buf()
+    };
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        install_ollama(&storage_root, |progress| {
+            let _ = handle.emit("uaw://install-progress", &progress);
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     tauri::async_runtime::spawn_blocking(ensure_ollama)
         .await
         .map_err(|error| error.to_string())
@@ -565,6 +591,7 @@ pub fn run() {
             p1_test_provider,
             p1_available_models,
             p1_ollama_ensure,
+            p1_ollama_install,
             p1_list_conversations,
             p1_create_conversation,
             p1_update_conversation,

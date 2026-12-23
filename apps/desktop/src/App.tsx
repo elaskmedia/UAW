@@ -7,6 +7,7 @@ type Mode = "local" | "cloud";
 type ProviderKind = "ollama" | "openai_compatible";
 
 type OllamaEnsure = { installed: boolean; running: boolean; started: boolean; executable: string | null; detail: string };
+type InstallProgress = { component: string; phase: string; downloaded: number; total: number | null; message: string };
 
 type Provider = {
   id: number;
@@ -238,6 +239,8 @@ function App() {
   const [overlay, setOverlay] = useState<"support" | "about" | null>(null);
   const [wizardBusy, setWizardBusy] = useState<string | null>(null);
   const [wizardNote, setWizardNote] = useState<string | null>(null);
+  const [ollamaMissing, setOllamaMissing] = useState(false);
+  const [installProgress, setInstallProgress] = useState<InstallProgress | null>(null);
   const [cloudPreset, setCloudPreset] = useState("openai");
   const [cloudKey, setCloudKey] = useState("");
   const [cloudModel, setCloudModel] = useState("");
@@ -283,6 +286,7 @@ function App() {
     void bootstrap();
     let unlistenDelta: (() => void) | undefined;
     let unlistenError: (() => void) | undefined;
+    let unlistenInstall: (() => void) | undefined;
     void listen<{ conversation_id: number; delta: string }>("uaw://chat-delta", (event) => {
       if (event.payload.conversation_id === selectedIdRef.current) {
         setStreamingText((current) => current + event.payload.delta);
@@ -291,7 +295,10 @@ function App() {
     void listen<{ conversation_id: number; error: string }>("uaw://chat-error", (event) => {
       if (event.payload.conversation_id === selectedIdRef.current) setError(event.payload.error);
     }).then((fn) => { unlistenError = fn; });
-    return () => { unlistenDelta?.(); unlistenError?.(); };
+    void listen<InstallProgress>("uaw://install-progress", (event) => {
+      setInstallProgress(event.payload);
+    }).then((fn) => { unlistenInstall = fn; });
+    return () => { unlistenDelta?.(); unlistenError?.(); unlistenInstall?.(); };
   }, []);
 
   useEffect(() => {
@@ -700,13 +707,15 @@ function App() {
     try {
       const ensure = await invoke<OllamaEnsure>("p1_ollama_ensure");
       if (!ensure.running) {
+        setOllamaMissing(!ensure.installed);
         if (!ensure.installed) {
-          setWizardNote("Ollama не найдена на этом компьютере. Скачайте её с ollama.com/download, установите и нажмите кнопку ещё раз — UAW сама запустит её и выберет установленную модель.");
+          setWizardNote("Ollama не найдена на этом компьютере. Нажмите «Установить Ollama автоматически» — UAW скачает установщик с ollama.com, проверит подпись и установит его. Можно установить и вручную с ollama.com/download.");
         } else {
           setWizardNote(`Ollama установлена (${ensure.executable ?? "ollama"}), но не ответила за 15 секунд. Откройте её из меню «Пуск» и нажмите кнопку ещё раз. Подробности: ${ensure.detail}`);
         }
         return;
       }
+      setOllamaMissing(false);
       const existing = providers.find((item) => item.mode === "local" && item.kind === "ollama");
       const draft = {
         id: existing?.id ?? null, name: "Ollama (локально)", mode: "local" as const, kind: "ollama" as const,
@@ -733,6 +742,23 @@ function App() {
       }
     } catch (reason) { setError(String(reason)); }
     finally { setWizardBusy(null); }
+  }
+
+  async function installOllama() {
+    setWizardBusy("install"); setWizardNote(null); setError(null); setInstallProgress(null);
+    try {
+      const ensure = await invoke<OllamaEnsure>("p1_ollama_install");
+      if (ensure.running) {
+        setOllamaMissing(false);
+        await connectOllama();
+      } else {
+        setWizardNote(`Ollama установлена (${ensure.executable ?? "ollama"}), но не запустилась автоматически. Откройте её из меню «Пуск» и нажмите «Подключить Ollama». Подробности: ${ensure.detail}`);
+      }
+    } catch (reason) {
+      setWizardNote(`Не удалось установить Ollama автоматически: ${String(reason)}. Можно скачать её вручную с ollama.com/download и установить как обычную программу.`);
+    } finally {
+      setWizardBusy(null); setInstallProgress(null);
+    }
   }
 
   async function connectCloud() {
@@ -828,6 +854,8 @@ function App() {
               <button className={view === "tools" ? "active" : ""} onClick={() => setView("tools")}>🧰 Инструменты и MCP</button>
               <button className={view === "documents" ? "active" : ""} onClick={() => setView("documents")}>📄 Документы</button>
               <button className={view === "setup" ? "active" : ""} onClick={() => setView("setup")}>🖥 Оборудование и движки</button>
+              <div className="nav-soon" title="Появится в следующих версиях">🖱 Управление ПК <span className="soon-badge">в разработке</span></div>
+              <div className="nav-soon" title="Появится в следующих версиях">🎵 Музыка и аудио <span className="soon-badge">в разработке</span></div>
             </>
           ) : null}
         </nav>
@@ -872,10 +900,21 @@ function App() {
                 <span className="wizard-emoji">🖥️</span>
                 <h3>Локальный ИИ — бесплатно</h3>
                 <p>Модели работают на вашем компьютере. Данные никуда не уходят, интернет не нужен.</p>
-                <button className="primary wide" onClick={() => void connectOllama()} disabled={wizardBusy === "ollama"}>
+                <button className="primary wide" onClick={() => void connectOllama()} disabled={wizardBusy === "ollama" || wizardBusy === "install"}>
                   {wizardBusy === "ollama" ? "Проверяем и запускаем Ollama…" : "Подключить Ollama"}
                 </button>
-                <p className="wizard-hint">Кнопка сама найдёт Ollama на этом компьютере, при необходимости запустит её и выберет установленную модель. Если Ollama ещё нет — скачайте её с <a href="https://ollama.com/download" target="_blank" rel="noreferrer">ollama.com/download</a> и повторите.</p>
+                {ollamaMissing ? (
+                  <button className="secondary wide" onClick={() => void installOllama()} disabled={wizardBusy === "install"}>
+                    {wizardBusy === "install" ? "Скачиваем и устанавливаем Ollama…" : "Установить Ollama автоматически"}
+                  </button>
+                ) : null}
+                {wizardBusy === "install" && installProgress ? (
+                  <div className="install-progress">
+                    <div className="install-bar"><span style={{ width: installProgress.total ? `${Math.min(100, Math.round((installProgress.downloaded / installProgress.total) * 100))}%` : "100%" }} /></div>
+                    <span className="muted">{installProgress.message}{installProgress.total ? ` · ${Math.min(100, Math.round((installProgress.downloaded / installProgress.total) * 100))}%` : ""}</span>
+                  </div>
+                ) : null}
+                <p className="wizard-hint">Кнопка сама найдёт Ollama на этом компьютере, при необходимости запустит её и выберет установленную модель. Если Ollama ещё нет — её можно установить здесь же: UAW скачает официальный установщик с <a href="https://ollama.com/download" target="_blank" rel="noreferrer">ollama.com</a>, проверит подпись и установит его.</p>
               </article>
               <article className="wizard-card">
                 <span className="wizard-emoji">☁️</span>
