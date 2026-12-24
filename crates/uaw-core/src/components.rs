@@ -1,7 +1,9 @@
 //! Каталог внешних компонентов (движков) и их установка:
 //! загрузка с официального источника, проверка SHA-256 и безопасная распаковка.
 
-use crate::installer::{download_file_resumable, remove_download_files, InstallProgress};
+use crate::installer::{
+    download_file_with_retries, ensure_free_space, remove_download_files, InstallProgress,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -926,6 +928,15 @@ pub fn manage_component<F: FnMut(InstallProgress)>(
         .map(|value| value.len())
         .unwrap_or(0)
         .min(chosen.size_bytes);
+    let remaining_download = chosen.size_bytes.saturating_sub(partial);
+    let extraction_headroom = chosen.size_bytes.saturating_mul(2);
+    ensure_free_space(
+        &downloads,
+        remaining_download
+            .saturating_add(extraction_headroom)
+            .saturating_add(512 * 1024 * 1024),
+        &format!("установки {}", spec.name),
+    )?;
     let download_message = if partial > 0 {
         format!("Продолжение загрузки {}", spec.name)
     } else {
@@ -939,7 +950,7 @@ pub fn manage_component<F: FnMut(InstallProgress)>(
     );
     let mut last_reported = partial;
     let size_hint = Some(chosen.size_bytes);
-    let bytes = download_file_resumable(
+    let bytes = download_file_with_retries(
         &chosen.url,
         &archive,
         Some(chosen.size_bytes),
@@ -1246,8 +1257,22 @@ mod tests {
     #[ignore = "requires network: downloads FFmpeg ~110 MB"]
     fn real_ffmpeg_install_smoke() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let result = install_component(dir.path(), "ffmpeg", None, |_| {}).expect("install ffmpeg");
+        let mut phases = Vec::new();
+        let result = install_component(dir.path(), "ffmpeg", None, |progress| {
+            if phases.last() != Some(&progress.phase) {
+                eprintln!(
+                    "[ffmpeg] {} {} {}/{:?}",
+                    progress.phase, progress.message, progress.downloaded, progress.total
+                );
+                phases.push(progress.phase.clone());
+            }
+        })
+        .expect("install ffmpeg");
         assert!(!result.already_installed);
+        assert_eq!(phases.first().map(String::as_str), Some("download"));
+        assert!(phases.iter().any(|phase| phase == "verify"), "{phases:?}");
+        assert!(phases.iter().any(|phase| phase == "extract"), "{phases:?}");
+        assert_eq!(phases.last().map(String::as_str), Some("done"));
         assert!(
             !result.executable.is_none(),
             "ffmpeg.exe must be found after extraction"
@@ -1259,5 +1284,176 @@ mod tests {
         );
         let again = install_component(dir.path(), "ffmpeg", None, |_| {}).expect("second call");
         assert!(again.already_installed);
+
+        let version = Command::new(&executable)
+            .arg("-version")
+            .output()
+            .expect("run ffmpeg -version");
+        assert!(version.status.success(), "{version:?}");
+        assert!(
+            String::from_utf8_lossy(&version.stdout).contains("ffmpeg version"),
+            "{}",
+            String::from_utf8_lossy(&version.stdout)
+        );
+
+        let wav = dir.path().join("tone.wav");
+        let flac = dir.path().join("tone.flac");
+        let create = Command::new(&executable)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=0.5",
+                "-c:a",
+                "pcm_s16le",
+            ])
+            .arg(&wav)
+            .output()
+            .expect("generate test audio");
+        assert!(
+            create.status.success(),
+            "{}",
+            String::from_utf8_lossy(&create.stderr)
+        );
+        assert!(fs::metadata(&wav).expect("wav metadata").len() > 8_000);
+
+        let convert = Command::new(&executable)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(&wav)
+            .args(["-c:a", "flac"])
+            .arg(&flac)
+            .output()
+            .expect("convert wav to flac");
+        assert!(
+            convert.status.success(),
+            "{}",
+            String::from_utf8_lossy(&convert.stderr)
+        );
+        let flac_bytes = fs::read(&flac).expect("read flac");
+        assert!(flac_bytes.len() > 1_000, "flac output is too small");
+        assert_eq!(&flac_bytes[..4], b"fLaC");
+        eprintln!(
+            "[ffmpeg] converted {} bytes wav -> {} bytes flac",
+            fs::metadata(&wav).unwrap().len(),
+            flac_bytes.len()
+        );
+    }
+
+    fn find_named_file(root: &Path, name: &str) -> Option<PathBuf> {
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(directory) = pending.pop() {
+            let Ok(entries) = fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path
+                    .file_name()
+                    .is_some_and(|value| value.eq_ignore_ascii_case(name))
+                {
+                    return Some(path);
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    #[ignore = "requires network and NVIDIA GPU: downloads ComfyUI ~2 GB and starts the server"]
+    fn real_comfyui_install_and_start_smoke() {
+        use crate::comfy::ComfyService;
+        use crate::engine_supervisor::{EngineLifecycle, EngineSupervisor};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        // Постоянный каталог позволяет продолжить прерванную загрузку после
+        // повторного запуска теста. Переопределяется через UAW_REAL_COMFYUI_ROOT.
+        let dir = std::env::var_os("UAW_REAL_COMFYUI_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("uaw-real-comfyui-stage4"));
+        fs::create_dir_all(&dir).expect("create ComfyUI smoke directory");
+        let mut last_reported = 0_u64;
+        let mut phases = Vec::new();
+        let result = install_component(&dir, "comfyui", Some("nvidia"), |progress| {
+            if phases.last() != Some(&progress.phase) {
+                eprintln!(
+                    "[comfyui] {} {} {}/{:?}",
+                    progress.phase, progress.message, progress.downloaded, progress.total
+                );
+                phases.push(progress.phase.clone());
+            } else if progress.phase == "download"
+                && progress.downloaded.saturating_sub(last_reported) >= 200 * 1024 * 1024
+            {
+                eprintln!(
+                    "[comfyui] download {}/{:?}",
+                    progress.downloaded, progress.total
+                );
+                last_reported = progress.downloaded;
+            }
+        })
+        .expect("install comfyui");
+        eprintln!("[comfyui] already_installed={}", result.already_installed);
+        let executable = result.executable.expect("python executable");
+        assert!(Path::new(&executable).is_file(), "{executable}");
+        let version = Command::new(&executable)
+            .arg("--version")
+            .output()
+            .expect("run embedded python");
+        assert!(version.status.success(), "{version:?}");
+        let version_text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&version.stdout),
+            String::from_utf8_lossy(&version.stderr)
+        );
+        assert!(version_text.contains("Python 3."), "{version_text}");
+        eprintln!("[comfyui] embedded {}", version_text.trim());
+        let main_script = find_named_file(&dir.join("engines").join("comfyui"), "main.py")
+            .expect("ComfyUI/main.py after extraction");
+        assert!(main_script.is_file(), "{}", main_script.display());
+
+        let comfy =
+            Arc::new(ComfyService::with_storage(None, &dir).expect("Comfy service for storage"));
+        let supervisor =
+            Arc::new(EngineSupervisor::open(&dir, Arc::clone(&comfy)).expect("engine supervisor"));
+        let started = supervisor.start_comfyui().expect("start managed ComfyUI");
+        eprintln!("[comfyui] started {:?}", started.lifecycle);
+        let deadline = Instant::now() + Duration::from_secs(200);
+        let mut status = started;
+        loop {
+            if status.lifecycle == EngineLifecycle::Running {
+                break;
+            }
+            if status.lifecycle == EngineLifecycle::Error || Instant::now() >= deadline {
+                for line in &status.log_tail {
+                    eprintln!("[comfyui-log] {line}");
+                }
+                let _ = supervisor.stop_comfyui();
+                panic!("ComfyUI did not become ready: {status:?}");
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            status = supervisor.refresh_comfy_status();
+        }
+        eprintln!(
+            "[comfyui] running at {:?} pid {:?}",
+            status.endpoint, status.pid
+        );
+        let probe = supervisor.check_comfyui().expect("check managed ComfyUI");
+        assert_eq!(probe.lifecycle, EngineLifecycle::Running);
+        let stats = comfy.system_stats().expect("ComfyUI system_stats");
+        assert!(stats.is_object(), "{stats}");
+        eprintln!(
+            "[comfyui] system_stats keys: {:?}",
+            stats
+                .as_object()
+                .map(|value| value.keys().cloned().collect::<Vec<_>>())
+        );
+        let stopped = supervisor.stop_comfyui().expect("stop managed ComfyUI");
+        assert_eq!(stopped.lifecycle, EngineLifecycle::Stopped);
     }
 }

@@ -64,6 +64,25 @@ pub fn locate_ollama() -> Option<PathBuf> {
     locate_in(&dirs)
 }
 
+/// Ищет именно серверный исполняемый файл `ollama.exe`. Панель
+/// `ollama app.exe` может открыть окно, но не поднять сервер, если её
+/// запустили не из интерактивного сеанса, поэтому для автозапуска нужен CLI.
+pub fn locate_ollama_server() -> Option<PathBuf> {
+    let mut dirs = user_install_dirs();
+    dirs.extend(path_dirs());
+    locate_cli_in(&dirs)
+}
+
+fn locate_cli_in(dirs: &[PathBuf]) -> Option<PathBuf> {
+    for dir in dirs {
+        let candidate = dir.join("ollama.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 /// Проверяет, что порт сервера Ollama принимает TCP-соединения.
 pub fn is_listening() -> bool {
     let Ok(addrs) = (OLLAMA_HOST, OLLAMA_PORT).to_socket_addrs() else {
@@ -75,6 +94,54 @@ pub fn is_listening() -> bool {
         }
     }
     false
+}
+
+/// Проверяет, что локальный HTTP API Ollama уже отвечает на `/api/version`.
+/// Порт может открыться заметно раньше: при первом старте Ollama несколько
+/// секунд ищет видеокарты, и до этого запросы к API завершаются таймаутом.
+fn version_endpoint_responds(base_url: &str) -> bool {
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_millis(700))
+        .timeout(Duration::from_secs(2))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    else {
+        return false;
+    };
+    match client
+        .get(format!("{}/api/version", base_url.trim_end_matches('/')))
+        .send()
+    {
+        Ok(response) if response.status().is_success() => response
+            .json::<serde_json::Value>()
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("version")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .is_some_and(|version| !version.is_empty()),
+        _ => false,
+    }
+}
+
+/// Признак полной готовности Ollama: порт слушает и API отвечает.
+pub fn is_ready() -> bool {
+    version_endpoint_responds(&format!("http://{OLLAMA_HOST}:{OLLAMA_PORT}"))
+}
+
+fn wait_until_ready(deadline: Instant) -> bool {
+    loop {
+        if is_listening() && is_ready() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
 }
 
 #[cfg(windows)]
@@ -112,15 +179,27 @@ fn spawn_detached(exe: &Path, serve: bool) -> std::io::Result<()> {
 /// пытается запустить её и ждёт готовности до 15 секунд.
 pub fn ensure_ollama() -> OllamaEnsure {
     if is_listening() {
+        // Сервер мог открыть порт раньше, чем закончил поиск GPU.
+        if wait_until_ready(Instant::now() + Duration::from_secs(60)) {
+            return OllamaEnsure {
+                installed: true,
+                running: true,
+                started: false,
+                executable: locate_ollama().map(|path| path.display().to_string()),
+                detail: "Ollama is already listening on 127.0.0.1:11434".to_owned(),
+            };
+        }
         return OllamaEnsure {
             installed: true,
-            running: true,
+            running: false,
             started: false,
             executable: locate_ollama().map(|path| path.display().to_string()),
-            detail: "Ollama is already listening on 127.0.0.1:11434".to_owned(),
+            detail:
+                "Ollama opened its port but the HTTP API did not become ready within 60 seconds"
+                    .to_owned(),
         };
     }
-    let Some(exe) = locate_ollama() else {
+    let Some(exe) = locate_ollama_server().or_else(locate_ollama) else {
         return OllamaEnsure {
             installed: false,
             running: false,
@@ -131,6 +210,32 @@ pub fn ensure_ollama() -> OllamaEnsure {
         };
     };
     let exe_text = exe.display().to_string();
+    // После установки Ollama запускает себя сама. Даём этому экземпляру шанс
+    // подняться, чтобы не создавать второй процесс приложения.
+    let grace_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < grace_deadline {
+        if is_listening() {
+            if wait_until_ready(Instant::now() + Duration::from_secs(60)) {
+                return OllamaEnsure {
+                    installed: true,
+                    running: true,
+                    started: false,
+                    executable: Some(exe_text),
+                    detail: "Ollama was already starting and is ready".to_owned(),
+                };
+            }
+            return OllamaEnsure {
+                installed: true,
+                running: false,
+                started: false,
+                executable: Some(exe_text),
+                detail:
+                    "Ollama opened its port but the HTTP API did not become ready within 60 seconds"
+                        .to_owned(),
+            };
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
     let is_tray_app = exe
         .file_name()
         .map(|name| name.to_string_lossy().to_lowercase().contains("app"))
@@ -144,25 +249,22 @@ pub fn ensure_ollama() -> OllamaEnsure {
             detail: format!("failed to start Ollama: {error}"),
         };
     }
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(300));
-        if is_listening() {
-            return OllamaEnsure {
-                installed: true,
-                running: true,
-                started: true,
-                executable: Some(exe_text),
-                detail: "Ollama was started and is listening on 127.0.0.1:11434".to_owned(),
-            };
-        }
+    if wait_until_ready(Instant::now() + Duration::from_secs(60)) {
+        return OllamaEnsure {
+            installed: true,
+            running: true,
+            started: true,
+            executable: Some(exe_text),
+            detail: "Ollama was started and is ready on 127.0.0.1:11434".to_owned(),
+        };
     }
     OllamaEnsure {
         installed: true,
         running: false,
         started: true,
         executable: Some(exe_text),
-        detail: "Ollama was launched but did not start listening within 15 seconds".to_owned(),
+        detail: "Ollama was launched but the HTTP API did not become ready within 60 seconds"
+            .to_owned(),
     }
 }
 
@@ -186,6 +288,37 @@ mod tests {
             locate_in(std::slice::from_ref(&dir)),
             Some(dir.join("ollama app.exe"))
         );
+        assert_eq!(
+            locate_cli_in(std::slice::from_ref(&dir)),
+            Some(dir.join("ollama.exe"))
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn readiness_requires_a_successful_version_response() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let address = listener.local_addr().expect("mock address");
+        let server = std::thread::spawn(move || {
+            for response_body in ["{\"version\":\"9.9.9\"}", "not json"] {
+                let (mut stream, _) = listener.accept().expect("accept readiness probe");
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request);
+                let body = response_body.as_bytes();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        let base = format!("http://{address}");
+        assert!(version_endpoint_responds(&base));
+        assert!(!version_endpoint_responds(&base));
+        server.join().expect("mock server completed");
     }
 }

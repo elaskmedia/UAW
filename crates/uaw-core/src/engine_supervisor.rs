@@ -92,6 +92,7 @@ pub struct EngineSupervisor {
     state: Mutex<RuntimeState>,
     logs: Arc<Mutex<VecDeque<String>>>,
     sandbox_temp: PathBuf,
+    comfy_data: PathBuf,
     health_client: Client,
 }
 
@@ -103,6 +104,14 @@ impl EngineSupervisor {
             .map_err(|error| format!("create engine sandbox temp: {error}"))?;
         mark_low_integrity_dir(&sandbox_temp)
             .map_err(|error| format!("prepare engine sandbox temp: {error}"))?;
+        // ComfyUI removes and recreates its temp directory on startup. Keep all
+        // mutable runtime folders outside the read-only engine installation so
+        // a sandboxed Low-integrity process can manage them safely.
+        let comfy_data = root.canonical().join("engine-data").join("comfyui");
+        fs::create_dir_all(&comfy_data)
+            .map_err(|error| format!("create ComfyUI data directory: {error}"))?;
+        mark_low_integrity_dir(&comfy_data)
+            .map_err(|error| format!("prepare ComfyUI data directory: {error}"))?;
         let status = initial_comfy_status(root.canonical());
         let health_client = Client::builder()
             .no_proxy()
@@ -121,6 +130,7 @@ impl EngineSupervisor {
             }),
             logs: Arc::new(Mutex::new(VecDeque::new())),
             sandbox_temp,
+            comfy_data,
             health_client,
         })
     }
@@ -152,10 +162,23 @@ impl EngineSupervisor {
             return Err("ComfyUI не установлен".to_owned());
         };
 
-        self.prepare_comfy_directories(&install)?;
+        self.prepare_comfy_directories()?;
         let port = choose_loopback_port()?;
         let endpoint = format!("http://127.0.0.1:{port}");
         let environment = self.comfy_environment();
+        let temp_base = self.comfy_data.to_string_lossy().into_owned();
+        let output_dir = self
+            .comfy_data
+            .join("output")
+            .to_string_lossy()
+            .into_owned();
+        let input_dir = self.comfy_data.join("input").to_string_lossy().into_owned();
+        let user_dir = self.comfy_data.join("user").to_string_lossy().into_owned();
+        let previews_dir = self
+            .comfy_data
+            .join("previews")
+            .to_string_lossy()
+            .into_owned();
         let spec = ProcessSpec {
             program: install.python.clone(),
             args: vec![
@@ -167,6 +190,16 @@ impl EngineSupervisor {
                 "--port".to_owned(),
                 port.to_string(),
                 "--disable-auto-launch".to_owned(),
+                "--temp-directory".to_owned(),
+                temp_base,
+                "--output-directory".to_owned(),
+                output_dir,
+                "--input-directory".to_owned(),
+                input_dir,
+                "--user-directory".to_owned(),
+                user_dir,
+                "--previews-directory".to_owned(),
+                previews_dir,
             ],
             cwd: install.portable_root.clone(),
             env: environment,
@@ -442,13 +475,9 @@ impl EngineSupervisor {
         Ok(())
     }
 
-    fn prepare_comfy_directories(&self, install: &ComfyInstall) -> Result<(), String> {
-        let comfy_dir = install
-            .main_script
-            .parent()
-            .ok_or_else(|| "Не найден каталог ComfyUI".to_owned())?;
-        for name in ["user", "output", "temp", "input"] {
-            let directory = comfy_dir.join(name);
+    fn prepare_comfy_directories(&self) -> Result<(), String> {
+        for name in ["output", "input", "user", "previews", "temp"] {
+            let directory = self.comfy_data.join(name);
             fs::create_dir_all(&directory)
                 .map_err(|error| format!("Не удалось создать каталог {name}: {error}"))?;
             mark_writable_tree(&directory)?;
@@ -716,5 +745,24 @@ mod tests {
         assert_eq!(status.lifecycle, EngineLifecycle::NotInstalled);
         assert!(!status.installed);
         assert!(status.endpoint.is_none());
+    }
+
+    #[test]
+    fn comfy_runtime_data_stays_outside_engine_installation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let comfy = Arc::new(ComfyService::new(None).expect("service"));
+        let supervisor = EngineSupervisor::open(dir.path(), comfy).expect("supervisor");
+        supervisor
+            .prepare_comfy_directories()
+            .expect("runtime directories");
+        let root = dir.path().canonicalize().expect("canonical root");
+        assert_eq!(
+            supervisor.comfy_data,
+            root.join("engine-data").join("comfyui")
+        );
+        assert!(!supervisor.comfy_data.starts_with(root.join("engines")));
+        for name in ["output", "input", "user", "previews", "temp"] {
+            assert!(supervisor.comfy_data.join(name).is_dir(), "{name}");
+        }
     }
 }

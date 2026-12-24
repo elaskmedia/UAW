@@ -237,6 +237,8 @@ impl P1Service {
     pub fn open(storage_root: &Path) -> Result<Self, String> {
         let root =
             StorageRoot::create(storage_root).map_err(|e| format!("open P1 storage root: {e}"))?;
+        root.create_dir_all(Path::new("metadata"))
+            .map_err(|e| format!("create P1 metadata directory: {e}"))?;
         let path = root
             .resolve_for_write(Path::new("metadata/uaw.db"))
             .map_err(|e| format!("unsafe P1 database path: {e}"))?;

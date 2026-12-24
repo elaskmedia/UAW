@@ -16,6 +16,63 @@ use std::time::Duration;
 pub const OLLAMA_DOWNLOAD_URL: &str = "https://ollama.com/download/OllamaSetup.exe";
 pub const OLLAMA_INSTALLER_FILE: &str = "OllamaSetup.exe";
 
+/// Свободное место на накопителе, которому принадлежит `path`.
+/// `None` означает, что определить объём не удалось; вызывающий код в этом
+/// случае не блокирует операцию.
+pub(crate) fn free_disk_bytes(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut available = 0_u64;
+        let mut total = 0_u64;
+        let mut free = 0_u64;
+        let ok =
+            unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, &mut free) };
+        (ok != 0).then_some(available)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+pub(crate) fn format_bytes_ru(bytes: u64) -> String {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    const MIB: u64 = 1024 * 1024;
+    if bytes >= GIB {
+        format!("{:.1} ГБ", bytes as f64 / GIB as f64).replace('.', ",")
+    } else {
+        format!("{} МБ", bytes.div_ceil(MIB))
+    }
+}
+
+/// Заранее проверяет, что для операции хватает места на диске. Проверка
+/// консервативная: к оставшейся загрузке добавляется место под распаковку.
+pub(crate) fn ensure_free_space(
+    directory: &Path,
+    required_bytes: u64,
+    subject: &str,
+) -> Result<(), String> {
+    let Some(available) = free_disk_bytes(directory) else {
+        return Ok(());
+    };
+    if available < required_bytes {
+        return Err(format!(
+            "Недостаточно места для {subject}: нужно примерно {}, свободно {}. Освободите место и повторите установку.",
+            format_bytes_ru(required_bytes),
+            format_bytes_ru(available)
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct InstallProgress {
     pub component: String,
@@ -267,6 +324,66 @@ pub(crate) fn download_file_resumable<F: FnMut(u64, Option<u64>)>(
     Err("download could not be resumed and did not restart".to_owned())
 }
 
+const DOWNLOAD_ATTEMPTS: u32 = 5;
+
+fn is_transient_download_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    if [
+        "cannot create",
+        "cannot open",
+        "cannot save",
+        "cannot finalize",
+        "cannot replace",
+        "download write failed",
+        "download flush failed",
+        "exceeded the expected size",
+        "http status 4",
+        "http status 30",
+        "server returned an invalid",
+        "server returned an incomplete",
+        "server resumed the download from an unexpected position",
+        "server rejected the saved download range",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        return false;
+    }
+    [
+        "download request failed",
+        "download interrupted",
+        "download ended at",
+        "download failed with http status 429",
+        "download failed with http status 5",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Скачивает файл с автоматическим продолжением после обрыва соединения.
+/// Каждая повторная попытка использует сохранённую часть файла и HTTP Range.
+pub(crate) fn download_file_with_retries<F: FnMut(u64, Option<u64>)>(
+    url: &str,
+    target: &Path,
+    expected_size: Option<u64>,
+    mut on_progress: F,
+) -> Result<u64, String> {
+    let mut attempt = 0_u32;
+    loop {
+        attempt += 1;
+        match download_file_resumable(url, target, expected_size, &mut on_progress) {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => {
+                if attempt >= DOWNLOAD_ATTEMPTS || !is_transient_download_error(&error) {
+                    return Err(error);
+                }
+                let shift = (attempt - 1).min(3);
+                std::thread::sleep(Duration::from_secs(1_u64 << shift));
+            }
+        }
+    }
+}
+
 fn verify_pe(path: &Path) -> Result<(), String> {
     let mut magic = [0u8; 2];
     File::open(path)
@@ -366,7 +483,7 @@ pub fn install_ollama<F: FnMut(InstallProgress)>(
     progress("download", 0, None, "Скачивание установщика Ollama");
     let mut last_reported = 0u64;
     let bytes =
-        download_file_resumable(OLLAMA_DOWNLOAD_URL, &target, None, |downloaded, total| {
+        download_file_with_retries(OLLAMA_DOWNLOAD_URL, &target, None, |downloaded, total| {
             let finished = Some(downloaded) == total;
             if finished || downloaded.saturating_sub(last_reported) >= 1024 * 1024 {
                 last_reported = downloaded;
@@ -522,5 +639,102 @@ mod tests {
             Some("\"fixture-v2\"")
         );
         server.join().expect("test server completed");
+    }
+
+    #[test]
+    fn download_with_retries_resumes_after_truncated_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let address = listener.local_addr().expect("test address");
+        let server = thread::spawn(move || {
+            let (mut first, request) = accept_request(&listener);
+            assert!(request.starts_with("GET /fixture "));
+            first
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n\r\nabcd",
+                )
+                .expect("write truncated response");
+            drop(first);
+
+            let (mut second, request) = accept_request(&listener);
+            let lower = request.to_ascii_lowercase();
+            assert!(lower.contains("range: bytes=4-"), "{request}");
+            assert!(lower.contains("if-range: \"fixture-v1\""), "{request}");
+            second
+                .write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 4-9/10\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n\r\nefghij",
+                )
+                .expect("write resumed response");
+        });
+        let directory = tempfile::tempdir().expect("tempdir");
+        let target = directory.path().join("fixture.bin");
+        let url = format!("http://{address}/fixture");
+        let mut progress = Vec::new();
+        let bytes = download_file_with_retries(&url, &target, Some(10), |downloaded, _| {
+            progress.push(downloaded);
+        })
+        .expect("download should resume automatically");
+        server.join().expect("test server completed");
+        assert_eq!(bytes, 10);
+        assert_eq!(fs::read(&target).expect("complete file"), b"abcdefghij");
+        assert_eq!(progress.last().copied(), Some(10));
+        assert!(!is_transient_download_error(
+            "download write failed: There is not enough space on the disk. (os error 112)"
+        ));
+        assert!(is_transient_download_error(
+            "download interrupted at 1579460699 bytes: error decoding response body"
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires network and installs Ollama system-wide (~2.1 GB download)"]
+    fn real_ollama_install_smoke() {
+        let storage = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("UAW");
+        let mut phases = Vec::new();
+        install_ollama(&storage, |progress| {
+            let phase = progress.phase.clone();
+            if phases.last() != Some(&phase) {
+                eprintln!(
+                    "[ollama] {} {} {:?}/{:?}",
+                    progress.phase, progress.message, progress.downloaded, progress.total
+                );
+                phases.push(phase);
+            }
+        })
+        .expect("install ollama");
+
+        let exe = crate::ollama_setup::locate_ollama().expect("ollama executable after install");
+        assert!(exe.is_file(), "{} must exist", exe.display());
+        let state = crate::ollama_setup::ensure_ollama();
+        assert!(state.installed && state.running, "{state:?}");
+
+        let response = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("client")
+            .get("http://127.0.0.1:11434/api/version")
+            .send()
+            .expect("version request");
+        assert!(response.status().is_success(), "{}", response.status());
+        let body: serde_json::Value = response.json().expect("version json");
+        assert!(
+            body["version"].as_str().is_some_and(|v| !v.is_empty()),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn free_space_preflight_reports_shortage_before_download() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        assert!(ensure_free_space(directory.path(), 1, "проверки").is_ok());
+        let error = ensure_free_space(directory.path(), u64::MAX / 2, "установки ComfyUI")
+            .expect_err("huge requirement must be rejected");
+        assert!(error.contains("Недостаточно места"), "{error}");
+        assert!(error.contains("установки ComfyUI"), "{error}");
+        assert!(error.contains("Освободите место"), "{error}");
+        assert!(format_bytes_ru(1536 * 1024 * 1024).contains("1,5 ГБ"));
     }
 }

@@ -397,7 +397,22 @@ mod tests {
         {
             assert!(first.ram_total_bytes.is_some());
             assert!(first.storage_total_bytes.is_some());
-            assert!(second.cpu_percent.is_some());
+            // Между двумя замерами должно пройти хотя бы несколько тиков
+            // системного таймера, иначе дельта времён CPU может быть нулевой.
+            let mut cpu_measured = second.cpu_percent.is_some();
+            for _ in 0..10 {
+                if cpu_measured {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                cpu_measured = sample_system_load(dir.path(), 0, ServerMonitorInput::default())
+                    .cpu_percent
+                    .is_some();
+            }
+            assert!(
+                cpu_measured,
+                "CPU usage should be measured after a short interval"
+            );
         }
     }
 }

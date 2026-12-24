@@ -204,7 +204,99 @@ where
         return Err(format!("Ollama is not ready: {}", ensure.detail));
     }
     let base_url = format!("http://{OLLAMA_HOST}:{OLLAMA_PORT}");
-    pull_stream_from(&base_url, model, cancel, on_progress)
+    pull_with_retry_from(&base_url, model, cancel, on_progress)
+}
+
+const PULL_ATTEMPTS: u32 = 5;
+
+fn is_permanent_pull_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    [
+        "cancelled",
+        "not in the uaw catalog",
+        "not enough disk space",
+        "progress line is too large",
+        "invalid progress",
+        "non-utf-8",
+        "http 400",
+        "http 401",
+        "http 403",
+        "http 404",
+        "http 405",
+        "http 413",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn is_transient_pull_error(error: &str) -> bool {
+    if is_permanent_pull_error(error) {
+        return false;
+    }
+    let lower = error.to_ascii_lowercase();
+    [
+        "timed out",
+        "timeout",
+        "connection",
+        "no such host",
+        "lookup ",
+        "name resolution",
+        "server misbehaving",
+        "network is unreachable",
+        "i/o timeout",
+        "context deadline exceeded",
+        "tls handshake",
+        "stream failed",
+        "closed the stream",
+        "unexpected eof",
+        "broken pipe",
+        "reset by peer",
+        "error sending request",
+        "http 429",
+        "http 500",
+        "http 502",
+        "http 503",
+        "http 504",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Загружает модель с автоматическими повторами после сетевых сбоев.
+/// Ollama хранит уже полученные части в своих blob-файлах, поэтому повторная
+/// попытка продолжает загрузку с места обрыва, а не начинает её заново.
+fn pull_with_retry_from<F>(
+    base_url: &str,
+    model: &str,
+    cancel: Arc<AtomicBool>,
+    mut on_progress: F,
+) -> Result<OllamaModelPullResult, String>
+where
+    F: FnMut(&OllamaModelPullProgress) -> Result<(), String>,
+{
+    let mut attempt = 0_u32;
+    loop {
+        attempt += 1;
+        match pull_stream_from(base_url, model, Arc::clone(&cancel), &mut on_progress) {
+            Ok(result) => return Ok(result),
+            Err(error) => {
+                if attempt >= PULL_ATTEMPTS
+                    || cancel.load(Ordering::SeqCst)
+                    || !is_transient_pull_error(&error)
+                {
+                    return Err(error);
+                }
+                let shift = (attempt - 1).min(3);
+                let retry_until = Instant::now() + Duration::from_secs(1_u64 << shift);
+                while Instant::now() < retry_until {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err("model pull cancelled".to_owned());
+                    }
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+            }
+        }
+    }
 }
 
 fn pull_stream_from<F>(
@@ -592,6 +684,58 @@ mod tests {
     }
 
     #[test]
+    fn pull_retries_after_transient_failure_and_resumes_same_model() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock Ollama");
+        let address = listener.local_addr().expect("mock address");
+        let server = thread::spawn(move || {
+            let (mut first, _) = listener.accept().expect("accept first pull request");
+            let mut request = [0_u8; 4096];
+            let _ = first.read(&mut request);
+            let _ = write!(
+                first,
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 8\r\nConnection: close\r\n\r\noverload"
+            );
+            drop(first);
+
+            let (mut second, _) = listener.accept().expect("accept retry request");
+            let _ = second.read(&mut request);
+            let body = concat!(
+                "{\"status\":\"pulling digest\",\"completed\":50,\"total\":100}\n",
+                "{\"status\":\"success\",\"done\":true}\n"
+            );
+            let _ = write!(
+                second,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+        });
+        let mut phases = Vec::new();
+        let result = pull_with_retry_from(
+            &format!("http://{address}"),
+            "qwen2.5:1.5b",
+            Arc::new(AtomicBool::new(false)),
+            |progress| {
+                phases.push(progress.phase.clone());
+                Ok(())
+            },
+        );
+        server.join().expect("mock server joined");
+        let result = result.expect("retry should succeed");
+        assert!(result.installed);
+        assert_eq!(phases.last().map(String::as_str), Some("done"));
+        assert!(is_transient_pull_error(
+            "Ollama download failed: pull model manifest: net/http: TLS handshake timeout"
+        ));
+        assert!(is_transient_pull_error(
+            "Ollama download failed: dial tcp: lookup registry.ollama.ai: no such host"
+        ));
+        assert!(!is_transient_pull_error(
+            "Ollama returned HTTP 500 Internal Server Error: {\"error\":\"not enough disk space\"}"
+        ));
+    }
+
+    #[test]
     fn registry_allows_only_one_pull_per_model_and_releases_its_token() {
         let registry = ModelPullRegistry::default();
         let token = registry.register("qwen2.5:1.5b").expect("first pull");
@@ -608,5 +752,135 @@ mod tests {
         assert_eq!(progress_percent(Some(50), Some(100)), Some(50.0));
         assert_eq!(progress_percent(Some(200), Some(100)), Some(100.0));
         assert_eq!(progress_percent(Some(1), Some(0)), None);
+    }
+
+    #[test]
+    #[ignore = "requires installed Ollama and network; downloads the recommended model (1–9 GB)"]
+    fn real_model_pull_and_chat_persist_smoke() {
+        let ensure = ensure_ollama();
+        assert!(ensure.running, "{ensure:?}");
+
+        let hardware = crate::hardware::detect_hardware();
+        let installed = list_installed_models().unwrap_or_default();
+        let view = catalog_view(Some(&hardware), true, &installed);
+        let model = std::env::var("UAW_REAL_MODEL").unwrap_or_else(|_| view.recommended_id.clone());
+        eprintln!(
+            "[models] recommended={} testing={} already_installed={:?}",
+            view.recommended_id, model, installed
+        );
+        assert!(
+            view.entries.iter().any(|entry| entry.id == model),
+            "model must belong to the UAW catalog"
+        );
+
+        let mut last_bucket = u64::MAX;
+        let result = pull_model(&model, Arc::new(AtomicBool::new(false)), |progress| {
+            let bucket = if progress.done {
+                u64::MAX
+            } else {
+                (progress.percent.unwrap_or(0.0) / 10.0) as u64
+            };
+            if bucket != last_bucket || progress.done {
+                eprintln!(
+                    "[models] {} {} {:?}/{:?} ({:?}%)",
+                    progress.phase,
+                    progress.model,
+                    progress.completed_bytes,
+                    progress.total_bytes,
+                    progress.percent.map(|value| value.round())
+                );
+                last_bucket = bucket;
+            }
+            Ok(())
+        })
+        .expect("pull recommended model");
+        assert!(result.installed);
+        let installed = list_installed_models().expect("installed models after pull");
+        assert!(installed.iter().any(|name| name == &model), "{installed:?}");
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        crate::db::Database::open(&directory.path().join("metadata").join("uaw.db"))
+            .expect("initialize database schema");
+        let service = crate::p1::P1Service::open(directory.path()).expect("open chat service");
+        let provider = service
+            .save_provider(crate::p1::SaveProviderInput {
+                id: None,
+                name: "Ollama".into(),
+                mode: crate::p1::ChatMode::Local,
+                kind: crate::p1::ProviderKind::Ollama,
+                base_url: "http://127.0.0.1:11434".into(),
+                default_model: model.clone(),
+                api_key: None,
+                enabled: Some(true),
+            })
+            .expect("save local provider");
+        assert!(provider.enabled);
+        assert_eq!(
+            service.test_provider(provider.id).expect("provider test"),
+            format!(
+                "Соединение установлено; доступно моделей: {}",
+                installed.len()
+            )
+        );
+        let conversation = service
+            .create_conversation(crate::p1::CreateConversationInput {
+                title: Some("Реальная проверка".into()),
+                mode: crate::p1::ChatMode::Local,
+                provider_id: Some(provider.id),
+                model: Some(model.clone()),
+                system_prompt: Some("Отвечай очень кратко, одним предложением.".into()),
+                temperature: Some(0.2),
+                max_tokens: Some(96),
+            })
+            .expect("create conversation");
+        let question = "Назови столицу Франции и одно слово о ней.";
+        let mut streamed = String::new();
+        let response = service
+            .send_message(
+                crate::p1::SendMessageInput {
+                    conversation_id: conversation.id,
+                    content: question.into(),
+                    attachments: Vec::new(),
+                },
+                |delta| {
+                    streamed.push_str(delta);
+                    Ok(())
+                },
+            )
+            .expect("real local chat response");
+        eprintln!("[chat] answer: {}", response.assistant_message.content);
+        assert_eq!(response.assistant_message.status, "complete");
+        assert!(
+            !response.assistant_message.content.trim().is_empty(),
+            "assistant answer must not be empty"
+        );
+        assert_eq!(streamed.trim(), response.assistant_message.content.trim());
+        let rate = service
+            .last_generation_rate()
+            .expect("generation rate sample");
+        assert!(rate.output_tokens > 0, "{rate:?}");
+        assert!(rate.tokens_per_second > 0.0, "{rate:?}");
+        eprintln!(
+            "[chat] {} tokens at {:.1} tok/s in {} ms",
+            rate.output_tokens, rate.tokens_per_second, rate.duration_ms
+        );
+
+        drop(service);
+        let reopened = crate::p1::P1Service::open(directory.path()).expect("reopen chat service");
+        let providers = reopened.list_providers().expect("providers after reopen");
+        assert!(providers
+            .iter()
+            .any(|item| item.id == provider.id && item.enabled && item.default_model == model));
+        let conversations = reopened
+            .list_conversations()
+            .expect("conversations after reopen");
+        assert!(conversations.iter().any(|item| item.id == conversation.id));
+        let messages = reopened
+            .messages(conversation.id)
+            .expect("messages after reopen");
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[1].role, "assistant");
+        assert_eq!(messages[1].content, response.assistant_message.content);
     }
 }
