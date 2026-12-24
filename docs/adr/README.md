@@ -19,3 +19,6 @@
 - [ADR-017](ADR-017-hardware-detection-sources.md) — независимые источники Hardware Detection, DXGI и `GlobalMemoryStatusEx`, частичные результаты и ограничения VRAM.
 - [ADR-018](ADR-018-hardware-profile-guidance.md) — консервативная рекомендация Lite/Balanced/Performance, ручной Advanced и сохранение выбора профиля.
 - [ADR-019](ADR-019-untrusted-helper-sandbox.md) — sandbox MCP-серверов и внешних движков: restricted LUA token, Low integrity и Job Object с UI-ограничениями.
+- [ADR-020](ADR-020-local-system-monitor.md) — локальный мониторинг нагрузки без телеметрии и расширяемый реестр виджетов.
+- [ADR-021](ADR-021-localization-and-branding.md) — десять языков интерфейса, RTL-вёрстка и новый визуальный знак UAW.
+- [ADR-022](ADR-022-recommended-local-models.md) — каталог рекомендуемых локальных моделей, потоковая загрузка через Ollama, прогресс и отмена.

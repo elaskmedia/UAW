@@ -16,7 +16,11 @@ use uaw_core::hardware_profile::{
 use uaw_core::installer::install_ollama;
 use uaw_core::mcp::{McpCallInput, McpServerView, McpService, SaveMcpServerInput};
 use uaw_core::media::{FfmpegService, FrameExtractInput, MediaCapability, MediaConvertInput};
-use uaw_core::ollama_setup::{ensure_ollama, OllamaEnsure};
+use uaw_core::ollama_models::{
+    catalog_view, list_installed_models, pull_model, ModelPullRegistry, OllamaModelCatalogView,
+    OllamaModelPullResult,
+};
+use uaw_core::ollama_setup::{ensure_ollama, is_listening, OllamaEnsure};
 use uaw_core::p1::{
     ConversationView, CreateConversationInput, GenerationSettings, MessageView, P1Service,
     ProviderView, SaveProviderInput, SendMessageInput, SendMessageResult,
@@ -35,6 +39,7 @@ struct DesktopState {
     media: Arc<FfmpegService>,
     comfy: Arc<ComfyService>,
     external: Arc<ExternalEngineService>,
+    model_pulls: Arc<ModelPullRegistry>,
 }
 
 #[tauri::command]
@@ -108,6 +113,52 @@ async fn p1_ollama_install(
     tauri::async_runtime::spawn_blocking(ensure_ollama)
         .await
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn p1_ollama_model_catalog() -> Result<OllamaModelCatalogView, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let ollama_running = is_listening();
+        let installed_models = if ollama_running {
+            list_installed_models().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let hardware = detect_hardware();
+        catalog_view(Some(&hardware), ollama_running, &installed_models)
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn p1_ollama_model_pull(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    model: String,
+) -> Result<OllamaModelPullResult, String> {
+    let registry = Arc::clone(&state.model_pulls);
+    let token = registry.register(&model)?;
+    let worker_token = Arc::clone(&token);
+    let handle = app.clone();
+    let worker_model = model.clone();
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        pull_model(&worker_model, worker_token, |progress| {
+            let _ = handle.emit("uaw://model-pull-progress", progress);
+            Ok(())
+        })
+    })
+    .await;
+    registry.release(&model, &token);
+    joined.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn p1_ollama_model_pull_cancel(
+    state: State<'_, DesktopState>,
+    model: String,
+) -> Result<bool, String> {
+    Ok(state.model_pulls.cancel(&model))
 }
 
 #[tauri::command]
@@ -634,6 +685,7 @@ pub fn run() {
                 media,
                 comfy,
                 external,
+                model_pulls: Arc::new(ModelPullRegistry::default()),
             });
             Ok(())
         })
@@ -647,6 +699,9 @@ pub fn run() {
             p1_available_models,
             p1_ollama_ensure,
             p1_ollama_install,
+            p1_ollama_model_catalog,
+            p1_ollama_model_pull,
+            p1_ollama_model_pull_cancel,
             p1_list_conversations,
             p1_create_conversation,
             p1_update_conversation,

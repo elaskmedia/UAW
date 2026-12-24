@@ -4,6 +4,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { APP_INFO, SUPPORT } from "./branding";
 import { BrandMark, SplashScreen, type SplashPhase } from "./BrandAnimation";
 import { Icon } from "./Icon";
+import {
+  OllamaModels,
+  type OllamaModelCatalog,
+  type OllamaModelEntry,
+  type OllamaModelPullProgress,
+} from "./OllamaModels";
 import { SystemMonitor } from "./SystemMonitor";
 import { LANGUAGES, useI18n } from "./i18n";
 import uawLogo from "./assets/uaw-logo.png";
@@ -12,6 +18,7 @@ type Mode = "local" | "cloud";
 type ProviderKind = "ollama" | "openai_compatible";
 
 type OllamaEnsure = { installed: boolean; running: boolean; started: boolean; executable: string | null; detail: string };
+type OllamaModelPullResult = { model: string; installed: boolean; total_bytes: number };
 type InstallProgress = { component: string; phase: string; downloaded: number; total: number | null; message: string };
 type ComponentVariant = { id: string; label: string; url: string; sha256: string; size_bytes: number };
 type ComponentSpec = { id: string; name: string; description: string; version: string; homepage: string; note: string; variants: ComponentVariant[] };
@@ -140,7 +147,7 @@ const emptyProvider = (mode: Mode): ProviderForm => ({
   mode,
   kind: mode === "local" ? "ollama" : "openai_compatible",
   base_url: mode === "local" ? "http://127.0.0.1:11434" : "https://api.openai.com/v1",
-  default_model: mode === "local" ? "llama3.2" : "gpt-4.1-mini",
+  default_model: mode === "local" ? "qwen2.5:1.5b" : "gpt-4.1-mini",
   api_key: "",
   enabled: true,
 });
@@ -234,6 +241,10 @@ function App() {
   const [wizardBusy, setWizardBusy] = useState<string | null>(null);
   const [wizardNote, setWizardNote] = useState<string | null>(null);
   const [ollamaMissing, setOllamaMissing] = useState(false);
+  const [modelCatalog, setModelCatalog] = useState<OllamaModelCatalog | null>(null);
+  const [selectedLocalModel, setSelectedLocalModel] = useState<string | null>(null);
+  const [modelPullProgress, setModelPullProgress] = useState<Record<string, OllamaModelPullProgress>>({});
+  const [modelBusy, setModelBusy] = useState<string | null>(null);
   const [installProgress, setInstallProgress] = useState<InstallProgress | null>(null);
   const [componentCatalog, setComponentCatalog] = useState<ComponentSpec[]>([]);
   const [componentChoice, setComponentChoice] = useState<Record<string, string>>({});
@@ -297,6 +308,7 @@ function App() {
     let unlistenDelta: (() => void) | undefined;
     let unlistenError: (() => void) | undefined;
     let unlistenInstall: (() => void) | undefined;
+    let unlistenModelPull: (() => void) | undefined;
     void listen<{ conversation_id: number; delta: string }>("uaw://chat-delta", (event) => {
       if (event.payload.conversation_id === selectedIdRef.current) {
         setStreamingText((current) => current + event.payload.delta);
@@ -308,13 +320,21 @@ function App() {
     void listen<InstallProgress>("uaw://install-progress", (event) => {
       setInstallProgress(event.payload);
     }).then((fn) => { unlistenInstall = fn; });
+    void listen<OllamaModelPullProgress>("uaw://model-pull-progress", (event) => {
+      setModelPullProgress((current) => ({ ...current, [event.payload.model]: event.payload }));
+    }).then((fn) => { unlistenModelPull = fn; });
     return () => {
       disposed = true;
       window.clearTimeout(minimumTimer);
       window.clearTimeout(leaveTimer);
-      unlistenDelta?.(); unlistenError?.(); unlistenInstall?.();
+      unlistenDelta?.(); unlistenError?.(); unlistenInstall?.(); unlistenModelPull?.();
     };
   }, []);
+
+  useEffect(() => {
+    if (splashPhase !== "hidden") return;
+    void refreshModelCatalog().catch(() => undefined);
+  }, [splashPhase]);
 
   useEffect(() => {
     if (!active) return;
@@ -717,6 +737,36 @@ function App() {
     setProviderId(first?.id ?? null);
   }
 
+  async function refreshModelCatalog(preferredId?: string): Promise<OllamaModelCatalog> {
+    const next = await invoke<OllamaModelCatalog>("p1_ollama_model_catalog");
+    setModelCatalog(next);
+    setSelectedLocalModel((current) => {
+      if (preferredId && next.entries.some((entry) => entry.id === preferredId)) return preferredId;
+      if (current && next.entries.some((entry) => entry.id === current)) return current;
+      return next.recommended_id;
+    });
+    return next;
+  }
+
+  async function activateOllamaProvider(model: string): Promise<Provider> {
+    const currentProviders = await invoke<Provider[]>("p1_list_providers");
+    setProviders(currentProviders);
+    const existing = currentProviders.find((item) => item.mode === "local" && item.kind === "ollama");
+    const draft = {
+      id: existing?.id ?? null, name: t("msg.ollamaLocalName"), mode: "local" as const, kind: "ollama" as const,
+      base_url: "http://127.0.0.1:11434", default_model: model, api_key: null, enabled: false,
+    };
+    const saved = await invoke<Provider>("p1_save_provider", { input: draft });
+    await refreshProviders();
+    await invoke<string>("p1_test_provider", { id: saved.id });
+    const enabled = await invoke<Provider>("p1_save_provider", {
+      input: { ...draft, id: saved.id, enabled: true },
+    });
+    await refreshProviders();
+    setNewMode("local"); setProviderId(saved.id);
+    return enabled;
+  }
+
   async function connectOllama() {
     setWizardBusy("ollama"); setWizardNote(null); setError(null);
     try {
@@ -731,32 +781,88 @@ function App() {
         return;
       }
       setOllamaMissing(false);
-      const existing = providers.find((item) => item.mode === "local" && item.kind === "ollama");
-      const draft = {
-        id: existing?.id ?? null, name: t("msg.ollamaLocalName"), mode: "local" as const, kind: "ollama" as const,
-        base_url: "http://127.0.0.1:11434", default_model: existing?.default_model || "llama3.2",
-        api_key: null, enabled: false,
-      };
-      const saved = await invoke<Provider>("p1_save_provider", { input: draft });
-      await refreshProviders();
-      try {
-        await invoke<string>("p1_test_provider", { id: saved.id });
-        let model = saved.default_model;
-        try {
-          const models = await invoke<string[]>("p1_available_models", { id: saved.id });
-          if (models.length > 0) model = models[0];
-        } catch { /* оставляем модель по умолчанию */ }
+      const catalog = await refreshModelCatalog();
+      const currentProviders = await invoke<Provider[]>("p1_list_providers");
+      const existing = currentProviders.find((item) => item.mode === "local" && item.kind === "ollama");
+
+      if (catalog.installed_models.length === 0) {
         await invoke<Provider>("p1_save_provider", {
-          input: { ...draft, id: saved.id, default_model: model, enabled: true },
+          input: {
+            id: existing?.id ?? null, name: t("msg.ollamaLocalName"), mode: "local" as const, kind: "ollama" as const,
+            base_url: "http://127.0.0.1:11434", default_model: catalog.recommended_id,
+            api_key: null, enabled: false,
+          },
         });
         await refreshProviders();
-        setNewMode("local"); setProviderId(saved.id);
-        setNotice(t("msg.ollamaConnected", { model }));
-      } catch (reason) {
-        setWizardNote(t("msg.ollamaNotResponding", { reason: String(reason) }));
+        setSelectedLocalModel(catalog.recommended_id);
+        setWizardNote(t("welcome.modelNeeded"));
+        return;
       }
+
+      const installedCatalog = catalog.entries.filter((entry) => entry.installed);
+      const preferredExisting = existing?.default_model && catalog.installed_models.includes(existing.default_model)
+        ? existing.default_model
+        : null;
+      const model = preferredExisting
+        ?? installedCatalog.find((entry) => entry.recommended)?.id
+        ?? installedCatalog[0]?.id
+        ?? catalog.installed_models[0];
+      await activateOllamaProvider(model);
+      setSelectedLocalModel(model);
+      setNotice(t("msg.ollamaConnected", { model }));
     } catch (reason) { setError(String(reason)); }
     finally { setWizardBusy(null); }
+  }
+
+  async function pullOllamaModel(entry: OllamaModelEntry) {
+    if (modelBusy) return;
+    setModelBusy(entry.id); setError(null); setWizardNote(null); setNotice(null);
+    setModelPullProgress((current) => ({
+      ...current,
+      [entry.id]: {
+        model: entry.id, phase: "preparing", completed_bytes: null, total_bytes: entry.size_bytes,
+        percent: 0, done: false,
+      },
+    }));
+    try {
+      const result = await invoke<OllamaModelPullResult>("p1_ollama_model_pull", { model: entry.id });
+      await refreshModelCatalog(result.model);
+      await activateOllamaProvider(result.model);
+      setSelectedLocalModel(result.model);
+      setNotice(t("msg.modelReady", { model: entry.display_name }));
+    } catch (reason) {
+      const message = String(reason);
+      if (message.toLowerCase().includes("model pull cancelled")) {
+        setNotice(t("models.cancelled"));
+        try { await refreshModelCatalog(entry.id); } catch { /* the cancellation itself succeeded */ }
+      } else {
+        setError(t("models.pullFailed", { reason: message }));
+      }
+    } finally {
+      setModelBusy(null);
+      setModelPullProgress((current) => {
+        const next = { ...current };
+        delete next[entry.id];
+        return next;
+      });
+    }
+  }
+
+  async function cancelModelPull(model: string) {
+    try { await invoke<boolean>("p1_ollama_model_pull_cancel", { model }); }
+    catch (reason) { setError(String(reason)); }
+  }
+
+  async function useOllamaModel(model: string) {
+    setModelBusy(model); setError(null); setWizardNote(null);
+    try {
+      await activateOllamaProvider(model);
+      setSelectedLocalModel(model);
+      const displayName = modelCatalog?.entries.find((entry) => entry.id === model)?.display_name ?? model;
+      setNotice(t("msg.modelReady", { model: displayName }));
+    } catch (reason) {
+      setError(t("models.activateFailed", { reason: String(reason) }));
+    } finally { setModelBusy(null); }
   }
 
   async function installOllama() {
@@ -950,20 +1056,23 @@ function App() {
                 <span className="wizard-emoji">🖥️</span>
                 <h3>{t("welcome.localTitle")}</h3>
                 <p>{t("welcome.localText")}</p>
-                <button className="primary wide" onClick={() => void connectOllama()} disabled={wizardBusy === "ollama" || wizardBusy === "install"}>
-                  {wizardBusy === "ollama" ? t("welcome.checkingOllama") : t("welcome.connectOllama")}
-                </button>
-                {ollamaMissing ? (
-                  <button className="secondary wide" onClick={() => void installOllama()} disabled={wizardBusy === "install"}>
-                    {wizardBusy === "install" ? t("welcome.downloadingOllama") : t("welcome.installOllama")}
-                  </button>
-                ) : null}
-                {wizardBusy === "install" && installProgress ? (
-                  <div className="install-progress">
-                    <div className="install-bar"><span style={{ width: installProgress.total ? `${Math.min(100, Math.round((installProgress.downloaded / installProgress.total) * 100))}%` : "100%" }} /></div>
-                    <span className="muted">{installProgress.message}{installProgress.total ? ` · ${Math.min(100, Math.round((installProgress.downloaded / installProgress.total) * 100))}%` : ""}</span>
-                  </div>
-                ) : null}
+                <OllamaModels
+                  catalog={modelCatalog}
+                  selectedId={selectedLocalModel}
+                  progress={modelPullProgress}
+                  busyModel={modelBusy}
+                  startingOllama={wizardBusy === "ollama" || wizardBusy === "install"}
+                  installMissing={ollamaMissing}
+                  installingOllama={wizardBusy === "install"}
+                  installProgress={installProgress}
+                  compact
+                  onSelect={setSelectedLocalModel}
+                  onStartOllama={() => void connectOllama()}
+                  onInstallOllama={() => void installOllama()}
+                  onPull={(entry) => void pullOllamaModel(entry)}
+                  onCancel={(model) => void cancelModelPull(model)}
+                  onUse={(model) => void useOllamaModel(model)}
+                />
                 <p className="wizard-hint">{t("welcome.localHintBefore")}<a href="https://ollama.com/download" target="_blank" rel="noreferrer">ollama.com</a>{t("welcome.localHintAfter")}</p>
               </article>
               <article className="wizard-card">
@@ -1042,6 +1151,22 @@ function App() {
         {view === "providers" ? (
           <div className="page-scroll">
             <div className="section-heading"><div><h2>{t("providers.title")}</h2><p>{t("providers.subtitle")}</p></div><button className="primary" onClick={() => startEditProvider()}>{t("providers.add")}</button></div>
+            <OllamaModels
+              catalog={modelCatalog}
+              selectedId={selectedLocalModel}
+              progress={modelPullProgress}
+              busyModel={modelBusy}
+              startingOllama={wizardBusy === "ollama"}
+              installMissing={ollamaMissing}
+              installingOllama={wizardBusy === "install"}
+              installProgress={installProgress}
+              onSelect={setSelectedLocalModel}
+              onStartOllama={() => void connectOllama()}
+              onInstallOllama={() => void installOllama()}
+              onPull={(entry) => void pullOllamaModel(entry)}
+              onCancel={(model) => void cancelModelPull(model)}
+              onUse={(model) => void useOllamaModel(model)}
+            />
             <div className="provider-grid">
               {providers.map((item) => (
                 <article className="card provider-card" key={item.id}>

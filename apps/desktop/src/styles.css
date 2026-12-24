@@ -262,6 +262,44 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .install-progress { display: grid; gap: 5px; font-size: 12px; }
 .install-bar { height: 7px; overflow: hidden; border-radius: 999px; background: var(--bg-soft); }
 .install-bar span { display: block; height: 100%; border-radius: 999px; background: var(--accent); transition: width .2s ease; }
+
+/* Local model selection */
+.model-panel { margin-top: 14px; padding: 20px 22px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
+.model-setup.compact { display: grid; gap: 10px; margin-top: 2px; padding-top: 12px; border-top: 1px solid var(--border); }
+.model-heading { margin-bottom: 12px; }
+.model-heading h2 { margin: 0 0 3px; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+.model-heading p { margin: 0; color: var(--muted); }
+.model-loading, .model-offline { margin: 0; color: var(--muted); font-size: 13px; }
+.model-panel > button + button { margin-top: 8px; }
+.model-panel > .install-progress { margin-top: 10px; }
+.model-choice { display: grid; gap: 11px; padding: 15px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-soft); }
+.model-setup.compact .model-choice { padding: 13px; }
+.model-choice-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.model-choice-head > div { display: grid; min-width: 0; gap: 4px; }
+.model-name-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.model-name-row strong { font-size: 15px; font-weight: 620; }
+.model-badge { display: inline-flex; align-items: center; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; font-size: 9px; font-weight: 650; letter-spacing: .045em; text-transform: uppercase; }
+.model-badge.recommended { color: var(--accent-2); border-color: color-mix(in srgb, var(--accent) 38%, transparent); background: var(--accent-soft); }
+.model-badge.installed { color: var(--success); border-color: color-mix(in srgb, var(--success) 32%, transparent); background: color-mix(in srgb, var(--success) 8%, transparent); }
+.model-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; }
+.model-meta i { font-style: normal; opacity: .65; }
+.model-parameters { flex: none; padding: 4px 8px; border-radius: 9px; background: var(--panel); color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.model-progress { display: grid; gap: 5px; }
+.model-progress-label { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
+.model-progress-label span { color: var(--muted); }
+.model-progress-label strong { font-weight: 600; font-variant-numeric: tabular-nums; }
+.model-progress small { color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.model-picker { margin-top: 1px; }
+.model-picker summary { padding: 3px 0; color: var(--muted); font-size: 12px; cursor: pointer; }
+.model-picker summary:hover { color: var(--text); }
+.model-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 7px; margin-top: 8px; }
+.model-option { display: grid; gap: 3px; min-width: 0; padding: 10px 11px; border-radius: 11px; text-align: start; background: var(--panel); }
+.model-option > span { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.model-option strong { font-size: 12px; font-weight: 600; }
+.model-option em { color: var(--accent-2); font-size: 9px; font-style: normal; }
+.model-option small { color: var(--muted); font-size: 10px; }
+.model-option.active { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: var(--accent-soft); }
+.model-hint { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
 .nav-soon { display: flex; align-items: center; gap: 9px; padding: 8px 10px; color: var(--muted); font-size: 13px; opacity: .72; }
 .nav-soon .soon-badge { margin-left: auto; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 9px; white-space: nowrap; }
 
