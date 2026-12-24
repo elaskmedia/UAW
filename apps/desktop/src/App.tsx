@@ -74,6 +74,8 @@ type ToolOutcome = { status: string; approval_id: string | null; message: string
 type ToolAudit = { id: number; tool: string; target_path: string | null; status: string; detail: string | null; created_at_unix_ms: number };
 type DocumentInfo = { path: string; format: string; bytes: number };
 type DocumentContent = { path: string; format: string; text: string; metadata: unknown };
+type ProjectEntry = { name: string; directory: boolean; bytes: number };
+type ProjectEditor = { path: string; original: string; isNew: boolean };
 type McpServer = { id: number; name: string; command: string; args: string[]; enabled: boolean };
 type AgentTask = { id: number; goal: string; status: string; plan: unknown; result: unknown; error: string | null; checkpoints: unknown[]; created_at_unix_ms: number; updated_at_unix_ms: number };
 type DataStatus = "available" | "partial" | "unavailable";
@@ -239,6 +241,16 @@ function App() {
   const [documentTitle, setDocumentTitle] = useState(() => t("docs.defaultTitle"));
   const [documentText, setDocumentText] = useState("");
   const [openedDocument, setOpenedDocument] = useState<DocumentContent | null>(null);
+  const [projectEntries, setProjectEntries] = useState<ProjectEntry[]>([]);
+  const [projectFolder, setProjectFolder] = useState("");
+  const [projectBusy, setProjectBusy] = useState<string | null>(null);
+  const [projectNote, setProjectNote] = useState<string | null>(null);
+  const [projectError, setProjectError] = useState<string | null>(null);
+  const [projectCreate, setProjectCreate] = useState<"folder" | null>(null);
+  const [projectNewName, setProjectNewName] = useState("");
+  const [projectEditor, setProjectEditor] = useState<ProjectEditor | null>(null);
+  const [projectFileName, setProjectFileName] = useState("");
+  const [projectContent, setProjectContent] = useState("");
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
   const [mcpName, setMcpName] = useState("");
   const [mcpCommand, setMcpCommand] = useState("");
@@ -370,6 +382,13 @@ function App() {
     if (view !== "setup" || splashPhase === "visible") return;
     void refreshEngineState(true);
   }, [view, splashPhase]);
+
+  useEffect(() => {
+    if (view !== "documents") return;
+    void loadProjectEntries(projectFolder);
+    // Refresh when the section is opened; navigation loads folders explicitly.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -757,6 +776,191 @@ function App() {
       setNotice(t("msg.exported", { path: converted.path }));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
+  }
+
+    function projectPath(name: string) {
+    const clean = name.trim();
+    return projectFolder ? projectFolder + "/" + clean : clean;
+  }
+
+  function projectNameInvalid(name: string) {
+    const clean = name.trim();
+    return !clean || clean === "." || clean === ".." || /[\\/]/.test(clean);
+  }
+
+  function projectNameTaken(name: string) {
+    return projectEntries.some((entry) => entry.name.toLocaleLowerCase() === name.trim().toLocaleLowerCase());
+  }
+
+  function projectEditorDirty() {
+    if (!projectEditor) return false;
+    return projectEditor.isNew
+      ? projectFileName.trim().length > 0 || projectContent.length > 0
+      : projectContent !== projectEditor.original;
+  }
+
+  function discardProjectEditor() {
+    if (!projectEditorDirty() || window.confirm(t("files.unsaved"))) {
+      setProjectEditor(null);
+      setProjectFileName("");
+      setProjectContent("");
+      return true;
+    }
+    return false;
+  }
+
+  async function runProjectTool(tool: string, path: string | null, content: string | null) {
+    let outcome = await invoke<ToolOutcome>("p2_invoke_tool", { input: { tool, path, content } });
+    if (outcome.status === "confirmation_required" && outcome.approval_id) {
+      outcome = await invoke<ToolOutcome>("p2_confirm_tool", { approvalId: outcome.approval_id, approve: true });
+    }
+    void invoke<ToolAudit[]>("p2_tool_history").then(setToolAudit).catch(() => undefined);
+    return outcome;
+  }
+
+  async function loadProjectEntries(folder: string) {
+    setProjectBusy("list");
+    setProjectError(null);
+    try {
+      const outcome = await runProjectTool("project.list", folder || null, null);
+      if (outcome.status !== "completed" || !Array.isArray(outcome.result)) throw new Error(outcome.message);
+      const entries = (outcome.result as ProjectEntry[])
+        .slice()
+        .sort((left, right) => Number(right.directory) - Number(left.directory) || left.name.localeCompare(right.name, undefined, { sensitivity: "base" }));
+      setProjectEntries(entries);
+      setProjectFolder(folder);
+    } catch (reason) {
+      setProjectError(String(reason));
+    } finally {
+      setProjectBusy(null);
+    }
+  }
+
+  function navigateProject(folder: string) {
+    if (!discardProjectEditor()) return;
+    setProjectCreate(null);
+    setProjectNewName("");
+    setProjectNote(null);
+    void loadProjectEntries(folder);
+  }
+
+  async function openProjectFile(name: string) {
+    if (!discardProjectEditor()) return;
+    const path = projectPath(name);
+    setProjectCreate(null);
+    setProjectNewName("");
+    setProjectNote(null);
+    setProjectBusy("read");
+    setProjectError(null);
+    try {
+      const outcome = await runProjectTool("project.read_text", path, null);
+      if (outcome.status !== "completed") throw new Error(outcome.message);
+      const file = outcome.result as { content?: string } | null;
+      const content = file?.content ?? "";
+      setProjectEditor({ path, original: content, isNew: false });
+      setProjectFileName(name);
+      setProjectContent(content);
+    } catch (reason) {
+      setProjectError(String(reason));
+    } finally {
+      setProjectBusy(null);
+    }
+  }
+
+  function startNewProjectFile() {
+    if (!discardProjectEditor()) return;
+    setProjectCreate(null);
+    setProjectNewName("");
+    setProjectNote(null);
+    setProjectError(null);
+    setProjectEditor({ path: "", original: "", isNew: true });
+    setProjectFileName("");
+    setProjectContent("");
+  }
+
+  function toggleNewProjectFolder() {
+    setProjectError(null);
+    setProjectNote(null);
+    setProjectCreate(projectCreate === "folder" ? null : "folder");
+    setProjectNewName("");
+  }
+
+  async function createProjectFolder() {
+    const name = projectNewName.trim();
+    if (projectNameInvalid(name)) { setProjectError(t("files.invalidName")); return; }
+    if (projectNameTaken(name)) { setProjectError(t("files.nameExists")); return; }
+    setProjectBusy("mkdir");
+    setProjectError(null);
+    setProjectNote(null);
+    try {
+      const outcome = await runProjectTool("project.mkdir", projectPath(name), null);
+      if (outcome.status === "rejected") { setProjectNote(t("files.cancelled")); return; }
+      if (outcome.status !== "completed") throw new Error(outcome.message);
+      setProjectCreate(null);
+      setProjectNewName("");
+      setProjectNote(t("files.folderCreated"));
+      await loadProjectEntries(projectFolder);
+    } catch (reason) {
+      setProjectError(String(reason));
+    } finally {
+      setProjectBusy(null);
+    }
+  }
+
+  async function saveProjectFile() {
+    if (!projectEditor || permissionMode === "read_only") return;
+    let path = projectEditor.path;
+    let name = projectFileName.trim();
+    if (projectEditor.isNew) {
+      if (projectNameInvalid(name)) { setProjectError(t("files.invalidName")); return; }
+      if (projectNameTaken(name)) { setProjectError(t("files.nameExists")); return; }
+      path = projectPath(name);
+    }
+    if (new TextEncoder().encode(projectContent).length > 2_000_000) {
+      setProjectError(t("files.tooLarge"));
+      return;
+    }
+    const wasNew = projectEditor.isNew;
+    setProjectBusy("write");
+    setProjectError(null);
+    setProjectNote(null);
+    try {
+      const outcome = await runProjectTool("project.write_text", path, projectContent);
+      if (outcome.status === "rejected") { setProjectNote(t("files.cancelled")); return; }
+      if (outcome.status !== "completed") throw new Error(outcome.message);
+      setProjectEditor({ path, original: projectContent, isNew: false });
+      setProjectFileName(name || path.split("/").pop() || path);
+      setProjectNote(wasNew ? t("files.created") : t("files.saved"));
+      await loadProjectEntries(projectFolder);
+    } catch (reason) {
+      setProjectError(String(reason));
+    } finally {
+      setProjectBusy(null);
+    }
+  }
+
+  async function deleteProjectEntry(entry: ProjectEntry) {
+    if (entry.directory || permissionMode === "read_only") return;
+    const path = projectPath(entry.name);
+    setProjectBusy("delete:" + entry.name);
+    setProjectError(null);
+    setProjectNote(null);
+    try {
+      const outcome = await runProjectTool("project.delete", path, null);
+      if (outcome.status === "rejected") { setProjectNote(t("files.cancelled")); return; }
+      if (outcome.status !== "completed") throw new Error(outcome.message);
+      if (projectEditor?.path === path) {
+        setProjectEditor(null);
+        setProjectFileName("");
+        setProjectContent("");
+      }
+      setProjectNote(t("files.deleted"));
+      await loadProjectEntries(projectFolder);
+    } catch (reason) {
+      setProjectError(String(reason));
+    } finally {
+      setProjectBusy(null);
+    }
   }
 
   async function saveMcp() {
@@ -1511,6 +1715,96 @@ function App() {
 
         {view === "documents" ? (
           <div className="page-scroll">
+              <div className="panel project-files-panel">
+              <div className="section-heading">
+                <div><h2>{t("files.title")}</h2><p>{t("files.subtitle")}</p></div>
+                <button type="button" onClick={() => void loadProjectEntries(projectFolder)} disabled={projectBusy !== null}>{t("common.update")}</button>
+              </div>
+              <p className={"file-access-note " + permissionMode}>
+                {permissionMode === "read_only" ? t("files.readOnlyNote") : permissionMode === "auto_project" ? t("files.autoNote") : t("files.confirmNote")}
+              </p>
+              <div className="file-toolbar">
+                <nav className="file-breadcrumbs" aria-label={t("files.location")}>
+                  <button type="button" className={projectFolder === "" ? "current" : ""} aria-current={projectFolder === "" ? "page" : undefined} onClick={() => navigateProject("")}>{t("files.root")}</button>
+                  {projectFolder.split("/").filter(Boolean).map((segment, index, segments) => {
+                    const folder = segments.slice(0, index + 1).join("/");
+                    const current = index === segments.length - 1;
+                    return (
+                      <span className="file-crumb-part" key={folder}>
+                        <span aria-hidden="true">/</span>
+                        <button type="button" className={current ? "current" : ""} aria-current={current ? "page" : undefined} onClick={() => navigateProject(folder)}>{segment}</button>
+                      </span>
+                    );
+                  })}
+                </nav>
+                <span className="file-toolbar-spacer" />
+                {permissionMode !== "read_only" ? (
+                  <>
+                    <button type="button" className="secondary" onClick={startNewProjectFile} disabled={projectBusy !== null}>{t("files.newFile")}</button>
+                    <button type="button" className="secondary" onClick={toggleNewProjectFolder} disabled={projectBusy !== null}>{t("files.newFolder")}</button>
+                  </>
+                ) : null}
+              </div>
+              {projectCreate === "folder" && permissionMode !== "read_only" ? (
+                <form className="file-create-form" onSubmit={(event) => { event.preventDefault(); void createProjectFolder(); }}>
+                  <input autoFocus value={projectNewName} onChange={(event) => setProjectNewName(event.target.value)} placeholder={t("files.folderNamePlaceholder")} aria-label={t("files.folderName")} maxLength={120} />
+                  <button className="primary" type="submit" disabled={projectBusy !== null}>{t("files.createFolder")}</button>
+                  <button type="button" onClick={() => { setProjectCreate(null); setProjectNewName(""); }}>{t("common.cancel")}</button>
+                </form>
+              ) : null}
+              {projectNote ? <p className="file-note success" role="status">{projectNote}</p> : null}
+              {projectError ? <div className="file-note error" role="alert"><span>{projectError}</span><button type="button" aria-label={t("common.close")} onClick={() => setProjectError(null)}>×</button></div> : null}
+              {projectBusy === "list" && projectEntries.length === 0 ? (
+                <p className="file-empty">{t("files.loading")}</p>
+              ) : projectEntries.length === 0 ? (
+                <p className="file-empty">{t("files.empty")}</p>
+              ) : (
+                <div className="file-list">
+                  {projectEntries.map((entry) => {
+                    const path = projectFolder ? projectFolder + "/" + entry.name : entry.name;
+                    return entry.directory ? (
+                      <div className="file-row folder-row" key={"dir:" + entry.name}>
+                        <button type="button" className="file-row-main" onClick={() => navigateProject(path)} disabled={projectBusy !== null}>
+                          <span className="file-glyph folder" aria-hidden="true"><Icon name="folder" size={16} /></span>
+                          <strong>{entry.name}</strong>
+                        </button>
+                        <span className="file-meta">{t("files.folder")}</span>
+                      </div>
+                    ) : (
+                      <div className={"file-row" + (projectEditor?.path === path ? " active" : "")} key={"file:" + entry.name}>
+                        <button type="button" className="file-row-main" onClick={() => void openProjectFile(entry.name)} disabled={projectBusy !== null}>
+                          <span className="file-glyph" aria-hidden="true"><Icon name="file" size={16} /></span>
+                          <strong>{entry.name}</strong>
+                        </button>
+                        <span className="file-meta">{t("docs.bytes", { count: entry.bytes })}</span>
+                        <span className="file-row-actions">
+                          <button type="button" className="file-delete" onClick={() => void deleteProjectEntry(entry)} disabled={projectBusy !== null || permissionMode === "read_only"}>{t("common.delete")}</button>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {projectEditor ? (
+                <div className="file-editor">
+                  <div className="file-editor-head">
+                    <div>
+                      <strong>{projectEditor.isNew ? t("files.newFileTitle") : projectEditor.path}</strong>
+                      {projectEditor.isNew ? <span className="file-meta"> · {projectFolder || "projects"}</span> : null}
+                    </div>
+                    <button type="button" className="ghost" onClick={() => { if (discardProjectEditor()) { setProjectNote(null); setProjectError(null); } }}>{t("common.close")}</button>
+                  </div>
+                  {projectEditor.isNew ? (
+                    <label className="file-name-field">{t("files.fileName")}<input autoFocus value={projectFileName} onChange={(event) => setProjectFileName(event.target.value)} placeholder={t("files.fileNamePlaceholder")} maxLength={120} disabled={projectBusy !== null || permissionMode === "read_only"} /></label>
+                  ) : null}
+                  <textarea rows={14} value={projectContent} onChange={(event) => setProjectContent(event.target.value)} readOnly={permissionMode === "read_only"} disabled={projectBusy !== null} spellCheck={false} aria-label={t("files.content")} />
+                  <div className="file-editor-actions">
+                    <span className="file-meta">{permissionMode === "read_only" ? t("files.readOnlyNote") : projectEditorDirty() ? t("files.unsavedShort") : null}</span>
+                    {permissionMode !== "read_only" ? <button type="button" className="primary" onClick={() => void saveProjectFile()} disabled={projectBusy !== null || (projectEditor.isNew ? !projectFileName.trim() : projectContent === projectEditor.original)}>{t("common.save")}</button> : null}
+                  </div>
+                </div>
+              ) : null}
+            </div>
             <div className="section-heading"><div><h2>{t("docs.title")}</h2><p>{t("docs.subtitle")}</p></div></div>
             <div className="provider-grid">
               {documents.map((item) => <article className="card" key={item.path}><div className="card-top"><span className="badge">{item.format}</span><span className="muted">{t("docs.bytes", { count: item.bytes })}</span></div><h3>{item.path}</h3><button onClick={() => void openDocument(item.path)} disabled={busyAction === `document-open-${item.path}`}>{t("docs.openExtract")}</button></article>)}

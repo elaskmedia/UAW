@@ -526,10 +526,15 @@ fn completed(result: Value) -> ToolOutcome {
 }
 
 fn description_for(input: &InvokeToolInput) -> String {
+    let action = match input.tool.as_str() {
+        "project.write_text" => "запись файла",
+        "project.mkdir" => "создание папки",
+        "project.delete" => "удаление файла",
+        _ => input.tool.as_str(),
+    };
     format!(
-        "Подтвердите {} для пути {}",
-        input.tool,
-        input.path.as_deref().unwrap_or("(корень projects)")
+        "Подтвердите действие «{action}» для пути «{}»",
+        input.path.as_deref().unwrap_or("корень projects")
     )
 }
 
@@ -674,6 +679,9 @@ mod tests {
             })
             .unwrap();
         assert_eq!(pending_delete.status, "confirmation_required");
+        let pending_delete_message = pending_delete.message.clone();
+        assert!(pending_delete_message.contains("удаление файла"));
+        assert!(pending_delete_message.contains("automatic.txt"));
         drop(gateway);
 
         let reopened = ToolGateway::open(&root).unwrap();
