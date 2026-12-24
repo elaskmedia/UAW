@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 export type IconName =
   | "chat" | "models" | "settings" | "tools" | "documents"
-  | "monitor" | "setup" | "support" | "info" | "sun" | "moon" | "language";
+  | "monitor" | "setup" | "support" | "info" | "help" | "sun" | "moon" | "language";
 
 const paths: Record<IconName, ReactNode> = {
   chat: <><path d="M5 5.5h14v10H9l-4 3v-13Z"/><path d="M8.5 9.5h7M8.5 12.5h4"/></>,
@@ -14,6 +14,7 @@ const paths: Record<IconName, ReactNode> = {
   setup: <><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2.5v3.5M15 2.5v3.5M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/></>,
   support: <path d="M20.5 9.5c0 5-8.5 10.5-8.5 10.5S3.5 14.5 3.5 9.5A4.5 4.5 0 0 1 12 7.2a4.5 4.5 0 0 1 8.5 2.3Z"/>,
   info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.8v.2"/></>,
+  help: <><circle cx="12" cy="12" r="9"/><path d="M9.6 9.2a2.5 2.5 0 1 1 3.7 2.2c-.9.5-1.3 1-1.3 2M12 16.8v.2"/></>,
   sun: <><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4"/></>,
   moon: <path d="M19.5 15.2A8 8 0 0 1 8.8 4.5a8.2 8.2 0 1 0 10.7 10.7Z"/>,
   language: <><circle cx="12" cy="12" r="9"/><path d="M3.5 12h17M12 3c2.4 2.5 3.6 5.5 3.6 9s-1.2 6.5-3.6 9c-2.4-2.5-3.6-5.5-3.6-9S9.6 5.5 12 3Z"/></>,

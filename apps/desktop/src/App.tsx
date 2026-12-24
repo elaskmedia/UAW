@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { APP_INFO, SUPPORT } from "./branding";
 import { BrandMark, SplashScreen, type SplashPhase } from "./BrandAnimation";
+import { HelpGuide } from "./HelpGuide";
 import { Icon } from "./Icon";
 import {
   OllamaModels,
@@ -13,6 +14,7 @@ import {
 import { SystemMonitor } from "./SystemMonitor";
 import { LANGUAGES, useI18n } from "./i18n";
 import { Select } from "./Select";
+import { ResponseStyleControl } from "./ResponseStyleControl";
 import { playNotificationSound, type NotificationTone } from "./notifications";
 import uawLogo from "./assets/uaw-logo.png";
 
@@ -67,6 +69,7 @@ type Attachment = { name: string; text: string };
 type View = "chat" | "providers" | "settings" | "tools" | "documents" | "setup" | "monitor";
 
 type ToolView = { name: string; description: string; permission: string };
+type ToolPermissionMode = "read_only" | "confirm" | "auto_project";
 type ToolOutcome = { status: string; approval_id: string | null; message: string; result: unknown };
 type ToolAudit = { id: number; tool: string; target_path: string | null; status: string; detail: string | null; created_at_unix_ms: number };
 type DocumentInfo = { path: string; format: string; bytes: number };
@@ -180,6 +183,8 @@ const CLOUD_PRESETS: Record<string, { name: string; base_url: string; model: str
   groq: { name: "Groq", base_url: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", keyUrl: "https://console.groq.com/keys" },
 };
 
+const PERMISSION_MODES: ToolPermissionMode[] = ["confirm", "auto_project", "read_only"];
+
 function App() {
   const { t, locale, setLocale, language, localeTag } = useI18n();
   const formatSize = (bytes: number) => (bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(1)} ${t("unit.gb")}` : `${Math.round(bytes / 1048576)} ${t("unit.mb")}`);
@@ -195,6 +200,10 @@ function App() {
     measured: t("basis.measured"), partial: t("basis.partial"), insufficient: t("basis.insufficient"),
   };
   const engineLifecycleLabel = (status: EngineLifecycle) => t(`engines.lifecycle.${status}`);
+  const permissionModeLabel = (mode: ToolPermissionMode) => t(`permissions.mode.${mode}`);
+  const permissionBadgeLabel = (permission: string) => permission === "allow"
+    ? t("permissions.badge.allow")
+    : permission === "deny" ? t("permissions.badge.deny") : t("permissions.badge.confirm");
   const [view, setView] = useState<View>("chat");
   const [theme, setTheme] = useState(() => localStorage.getItem("uaw-theme") ?? "dark");
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -218,6 +227,7 @@ function App() {
   const [providerForm, setProviderForm] = useState<ProviderForm>(emptyProvider("local"));
   const [modelsByProvider, setModelsByProvider] = useState<Record<number, string[]>>({});
   const [tools, setTools] = useState<ToolView[]>([]);
+  const [permissionMode, setPermissionMode] = useState<ToolPermissionMode>("confirm");
   const [toolAudit, setToolAudit] = useState<ToolAudit[]>([]);
   const [toolName, setToolName] = useState("project.list");
   const [toolPath, setToolPath] = useState("");
@@ -259,7 +269,7 @@ function App() {
   const [notificationsEnabled, setNotificationsEnabled] = useState(() => localStorage.getItem("uaw-notify-enabled") !== "0");
   const [notificationSound, setNotificationSound] = useState(() => localStorage.getItem("uaw-notify-sound") !== "0");
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [overlay, setOverlay] = useState<"support" | "about" | null>(null);
+  const [overlay, setOverlay] = useState<"support" | "about" | "help" | null>(null);
   const [wizardBusy, setWizardBusy] = useState<string | null>(null);
   const [wizardNote, setWizardNote] = useState<string | null>(null);
   const [ollamaMissing, setOllamaMissing] = useState(false);
@@ -429,18 +439,20 @@ function App() {
 
   async function bootstrap() {
     try {
-      const [providerList, conversationList, generation, toolList, audit] = await Promise.all([
+      const [providerList, conversationList, generation, toolList, audit, storedPermissionMode] = await Promise.all([
         invoke<Provider[]>("p1_list_providers"),
         invoke<Conversation[]>("p1_list_conversations"),
         invoke<GenerationSettings>("p1_generation_settings"),
         invoke<ToolView[]>("p2_list_tools"),
         invoke<ToolAudit[]>("p2_tool_history"),
+        invoke<ToolPermissionMode>("p2_permission_mode"),
       ]);
       setProviders(providerList);
       setConversations(conversationList);
       setGlobalGeneration(generation);
       setTools(toolList);
       setToolAudit(audit);
+      setPermissionMode(storedPermissionMode);
       const firstLocal = providerList.find((item) => item.enabled && item.mode === "local");
       const firstAny = providerList.find((item) => item.enabled);
       if (firstLocal) { setProviderId(firstLocal.id); setNewMode("local"); }
@@ -639,6 +651,53 @@ function App() {
       const saved = await invoke<GenerationSettings>("p1_save_generation_settings", { settings: globalGeneration });
       setGlobalGeneration(saved); setNotice(t("msg.generationSaved"));
     } catch (reason) { setError(String(reason)); }
+  }
+
+  async function persistResponseStyle(value: number): Promise<boolean> {
+    const normalized = Math.round(Math.max(0, Math.min(2, value)) * 10) / 10;
+    const conversation = active;
+    setBusyAction("response-style"); setError(null);
+    try {
+      if (conversation) {
+        const conversationId = conversation.id;
+        const updated = await invoke<Conversation>("p1_update_conversation", {
+          id: conversationId,
+          input: {
+            title: conversation.title, mode: conversation.mode, provider_id: conversation.provider_id, model: conversation.model,
+            system_prompt: conversation.system_prompt, temperature: normalized, max_tokens: conversation.max_tokens,
+          },
+        });
+        setConversations((items) => items.map((item) => item.id === updated.id ? updated : item));
+        if (selectedIdRef.current === conversationId) setEditTemperature(normalized);
+      } else {
+        const saved = await invoke<GenerationSettings>("p1_save_generation_settings", {
+          settings: { max_tokens: globalGeneration.max_tokens, temperature: normalized },
+        });
+        setGlobalGeneration(saved);
+      }
+      return true;
+    } catch (reason) {
+      setError(String(reason));
+      if (conversation) {
+        if (selectedIdRef.current === conversation.id) setEditTemperature(conversation.temperature);
+      } else if (selectedIdRef.current === null) {
+        setGlobalGeneration((current) => ({ ...current, temperature: globalGeneration.temperature }));
+      }
+      return false;
+    } finally { setBusyAction(null); }
+  }
+
+  async function savePermissionMode(mode: ToolPermissionMode) {
+    if (mode === permissionMode) return;
+    setBusyAction("permission-mode"); setError(null); setNotice(null);
+    try {
+      const saved = await invoke<ToolPermissionMode>("p2_set_permission_mode", { mode });
+      setPermissionMode(saved);
+      setTools(await invoke<ToolView[]>("p2_list_tools"));
+      setToolAudit(await invoke<ToolAudit[]>("p2_tool_history"));
+      setNotice(t("permissions.saved"));
+    } catch (reason) { setError(String(reason)); }
+    finally { setBusyAction(null); }
   }
 
   async function invokeTool() {
@@ -1173,6 +1232,7 @@ function App() {
           <div><span className="topbar-label">{t("top.workspace")}</span><h1>{view === "chat" ? (!hasEnabledProvider ? t("view.connectAI") : active?.title ?? t("view.newDialog")) : view === "providers" ? t("view.providers") : view === "tools" ? t("view.tools") : view === "documents" ? t("view.documents") : view === "setup" ? t("view.setup") : view === "monitor" ? t("view.monitor") : t("view.settings")}</h1></div>
           <div className="top-actions">
             {active ? <span className={`badge ${active.mode}`}>{active.mode === "local" ? "LOCAL ONLY" : "CLOUD"}</span> : null}
+            <button className="ghost help-toggle" onClick={() => setOverlay("help")}><Icon name="help" size={16} />{t("nav.help")}</button>
             <button className="ghost theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}><Icon name={theme === "dark" ? "sun" : "moon"} size={16} />{theme === "dark" ? t("theme.toLight") : t("theme.toDark")}</button>
           </div>
         </header>
@@ -1261,6 +1321,13 @@ function App() {
                 className="provider-select"
               />
               {active ? <span className="model-chip">{t("chat.model")} <strong>{active.model}</strong></span> : null}
+              <ResponseStyleControl
+                value={active ? editTemperature : globalGeneration.temperature}
+                advanced={advanced}
+                disabled={busyAction === "response-style"}
+                onChange={persistResponseStyle}
+                onOpenHelp={() => setOverlay("help")}
+              />
             </div>
 
             <div className="messages" aria-live="polite">
@@ -1280,7 +1347,6 @@ function App() {
                 <summary>{t("chat.dialogParams")}</summary>
                 <div className="settings-grid">
                   <label>{t("chat.modelField")}<input value={editModel} onChange={(event) => setEditModel(event.target.value)} list={`models-${active.provider_id}`} /></label>
-                  <label>{t("chat.temperature")}<input type="number" min="0" max="2" step="0.1" value={editTemperature} onChange={(event) => setEditTemperature(Number(event.target.value))} /></label>
                   <label>{t("chat.maxTokens")}<input type="number" min="1" max="32768" value={editMaxTokens} onChange={(event) => setEditMaxTokens(Number(event.target.value))} /></label>
                   <label className="full">{t("chat.systemPrompt")}<textarea rows={3} value={editSystem} onChange={(event) => setEditSystem(event.target.value)} /></label>
                   <button className="secondary" onClick={() => void saveConversationSettings()} disabled={busyAction === "save-conversation"}>{t("chat.saveParams")}</button>
@@ -1355,6 +1421,32 @@ function App() {
                 <div className="language-control"><Icon name="language" size={17} /><Select ariaLabel={t("language.label")} value={locale} options={LANGUAGES.map((item) => ({ value: item.code, label: item.nativeName }))} onChange={(value) => setLocale(value as typeof locale)} /></div>
               </div>
             </div>
+            <div className="panel narrow permissions-panel">
+              <div className="section-heading">
+                <div><h2>{t("permissions.title")}</h2><p>{t("permissions.intro")}</p></div>
+                <span className="status-pill">{permissionModeLabel(permissionMode)}</span>
+              </div>
+              <div className="permission-options" role="radiogroup" aria-label={t("permissions.title")}>
+                {PERMISSION_MODES.map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    aria-checked={permissionMode === mode}
+                    className={`permission-choice ${permissionMode === mode ? "selected" : ""}`.trim()}
+                    disabled={busyAction === "permission-mode"}
+                    onClick={() => void savePermissionMode(mode)}
+                  >
+                    <span className="permission-choice-mark" aria-hidden="true"><span /></span>
+                    <span className="permission-choice-copy">
+                      <strong>{t(`permissions.mode.${mode}`)}</strong>
+                      <small>{t(`permissions.mode.${mode}Desc`)}</small>
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <p className="permission-note">{t("permissions.fixedNote")}</p>
+            </div>
             <div className="panel narrow notification-panel">
               <div>
                 <h2>{t("settings.notificationsTitle")}</h2>
@@ -1379,7 +1471,6 @@ function App() {
             <form className="panel narrow" onSubmit={(event) => { event.preventDefault(); void saveGenerationSettings(); }}>
               <h2>{t("settings.generationTitle")}</h2><p>{t("settings.generationText")}</p>
               <div className="settings-grid">
-                <label>{t("settings.temperature")}<input type="number" min="0" max="2" step="0.1" value={globalGeneration.temperature} onChange={(e) => setGlobalGeneration({ ...globalGeneration, temperature: Number(e.target.value) })} /></label>
                 <label>{t("settings.maxTokens")}<input type="number" min="1" max="32768" value={globalGeneration.max_tokens} onChange={(e) => setGlobalGeneration({ ...globalGeneration, max_tokens: Number(e.target.value) })} /></label>
               </div>
               <button className="primary" type="submit">{t("settings.save")}</button>
@@ -1392,7 +1483,7 @@ function App() {
           <div className="page-scroll">
             <div className="section-heading"><div><h2>{t("tools.title")}</h2><p>{t("tools.subtitle")}</p></div></div>
             <div className="provider-grid">
-              {tools.map((item) => <article className="card" key={item.name}><div className="card-top"><strong>{item.name}</strong><span className={`badge ${item.permission === "allow" ? "local" : item.permission === "deny" ? "cloud" : ""}`}>{item.permission}</span></div><p>{item.description}</p></article>)}
+              {tools.map((item) => <article className="card" key={item.name}><div className="card-top"><strong>{item.name}</strong><span className={`badge ${item.permission === "allow" ? "local" : item.permission === "deny" ? "cloud" : ""}`}>{permissionBadgeLabel(item.permission)}</span></div><p>{item.description}</p></article>)}
             </div>
             <form className="panel provider-form" onSubmit={(event) => { event.preventDefault(); void invokeTool(); }}>
               <h2>{t("tools.invokeTitle")}</h2>
@@ -1618,6 +1709,8 @@ function App() {
 
         {view === "monitor" ? <SystemMonitor /> : null}
       </section>
+
+      {overlay === "help" ? <HelpGuide onClose={() => setOverlay(null)} /> : null}
 
       {overlay === "support" ? (
         <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setOverlay(null)}>

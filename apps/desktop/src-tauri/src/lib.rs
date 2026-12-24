@@ -27,7 +27,9 @@ use uaw_core::p1::{
     ProviderView, SaveProviderInput, SendMessageInput, SendMessageResult,
 };
 use uaw_core::system_monitor::{sample_system_load, ServerMonitorInput, SystemLoadSample};
-use uaw_core::tools::{InvokeToolInput, ToolAuditView, ToolGateway, ToolOutcome, ToolView};
+use uaw_core::tools::{
+    InvokeToolInput, ToolAuditView, ToolGateway, ToolOutcome, ToolPermissionMode, ToolView,
+};
 use uaw_core::{P0Application, P0Status};
 
 struct DesktopState {
@@ -224,6 +226,19 @@ fn p1_cancel(state: State<'_, DesktopState>, conversation_id: i64) -> bool {
 #[tauri::command]
 fn p2_list_tools(state: State<'_, DesktopState>) -> Vec<ToolView> {
     state.tools.list_tools()
+}
+
+#[tauri::command]
+fn p2_permission_mode(state: State<'_, DesktopState>) -> Result<ToolPermissionMode, String> {
+    state.tools.permission_mode()
+}
+
+#[tauri::command]
+fn p2_set_permission_mode(
+    state: State<'_, DesktopState>,
+    mode: ToolPermissionMode,
+) -> Result<ToolPermissionMode, String> {
+    state.tools.set_permission_mode(mode)
 }
 
 #[tauri::command]
@@ -781,6 +796,8 @@ pub fn run() {
             p1_cancel,
             p1_send_message,
             p2_list_tools,
+            p2_permission_mode,
+            p2_set_permission_mode,
             p2_invoke_tool,
             p2_confirm_tool,
             p2_tool_history,

@@ -23,3 +23,4 @@
 - [ADR-021](ADR-021-localization-and-branding.md) — десять языков интерфейса, RTL-вёрстка и новый визуальный знак UAW.
 - [ADR-022](ADR-022-recommended-local-models.md) — каталог рекомендуемых локальных моделей, потоковая загрузка через Ollama, прогресс и отмена.
 - [ADR-023](ADR-023-managed-local-engines-and-server-monitor.md) — управляемый запуск ComfyUI в sandbox, проверка движков, серверный монитор и уведомления.
+- [ADR-024](ADR-024-response-style-permissions-and-help.md) — стиль ответа и температура в чате, справка и режимы разрешений.

@@ -1,5 +1,5 @@
 use crate::security::StorageRoot;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -12,6 +12,35 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_TEXT_BYTES: u64 = 2_000_000;
 const APPROVAL_TTL: Duration = Duration::from_secs(300);
+const PERMISSION_MODE_KEY: &str = "tool_permission_mode";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolPermissionMode {
+    ReadOnly,
+    #[default]
+    Confirm,
+    AutoProject,
+}
+
+impl ToolPermissionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::Confirm => "confirm",
+            Self::AutoProject => "auto_project",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "read_only" => Ok(Self::ReadOnly),
+            "confirm" => Ok(Self::Confirm),
+            "auto_project" => Ok(Self::AutoProject),
+            _ => Err("unknown tool permission mode".to_owned()),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolView {
@@ -55,6 +84,7 @@ pub struct ToolGateway {
     root: StorageRoot,
     connection: Mutex<Connection>,
     pending: Mutex<HashMap<String, Pending>>,
+    permission_mode: Mutex<ToolPermissionMode>,
     sequence: AtomicU64,
 }
 
@@ -73,15 +103,27 @@ impl ToolGateway {
         connection
             .execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")
             .map_err(|e| e.to_string())?;
+        let stored_mode = connection
+            .query_row(
+                "SELECT value FROM app_state WHERE key=?1",
+                params![PERMISSION_MODE_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .and_then(|value| ToolPermissionMode::parse(&value).ok())
+            .unwrap_or_default();
         Ok(Self {
             root,
             connection: Mutex::new(connection),
             pending: Mutex::new(HashMap::new()),
+            permission_mode: Mutex::new(stored_mode),
             sequence: AtomicU64::new(1),
         })
     }
 
     pub fn list_tools(&self) -> Vec<ToolView> {
+        let mode = self.permission_mode().unwrap_or_default();
         vec![
             tool(
                 "project.list",
@@ -96,17 +138,17 @@ impl ToolGateway {
             tool(
                 "project.write_text",
                 "Создать или перезаписать текстовый файл внутри projects",
-                "require-confirmation",
+                write_permission(mode),
             ),
             tool(
                 "project.mkdir",
                 "Создать каталог внутри projects",
-                "require-confirmation",
+                write_permission(mode),
             ),
             tool(
                 "project.delete",
                 "Удалить один файл внутри projects",
-                "require-confirmation",
+                delete_permission(mode),
             ),
             tool("command.execute", "Выполнение произвольных команд", "deny"),
             tool(
@@ -115,6 +157,45 @@ impl ToolGateway {
                 "deny",
             ),
         ]
+    }
+
+    pub fn permission_mode(&self) -> Result<ToolPermissionMode, String> {
+        self.permission_mode
+            .lock()
+            .map(|mode| *mode)
+            .map_err(|_| "permission mode lock poisoned".to_owned())
+    }
+
+    pub fn set_permission_mode(
+        &self,
+        mode: ToolPermissionMode,
+    ) -> Result<ToolPermissionMode, String> {
+        {
+            let mut connection = self
+                .connection
+                .lock()
+                .map_err(|_| "tool audit lock poisoned".to_owned())?;
+            let transaction = connection.transaction().map_err(|e| e.to_string())?;
+            transaction
+                .execute(
+                    "INSERT INTO app_state(key,value,updated_at_unix_ms) VALUES(?1,?2,?3)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at_unix_ms=excluded.updated_at_unix_ms",
+                    params![PERMISSION_MODE_KEY, mode.as_str(), now_ms()],
+                )
+                .map_err(|e| e.to_string())?;
+            transaction
+                .execute(
+                    "INSERT INTO tool_audit(tool,target_path,status,detail,created_at_unix_ms) VALUES(?1,?2,?3,?4,?5)",
+                    params!["permissions.set", Option::<String>::None, "updated", Some(mode.as_str()), now_ms()],
+                )
+                .map_err(|e| e.to_string())?;
+            transaction.commit().map_err(|e| e.to_string())?;
+        }
+        *self
+            .permission_mode
+            .lock()
+            .map_err(|_| "permission mode lock poisoned".to_owned())? = mode;
+        Ok(mode)
     }
 
     pub fn invoke(&self, input: InvokeToolInput) -> Result<ToolOutcome, String> {
@@ -126,37 +207,78 @@ impl ToolGateway {
                 let _ = self.audit(&input, "completed", Some("allowed read operation"));
                 Ok(completed(value))
             }
-            "project.write_text" | "project.mkdir" | "project.delete" => {
-                let id = approval_id(self.sequence.fetch_add(1, Ordering::Relaxed))?;
-                // Do not create an executable pending approval unless its intent is audited.
-                self.audit(&input, "pending", Some("user confirmation required"))?;
-                self.pending
-                    .lock()
-                    .map_err(|_| "approval lock poisoned".to_owned())?
-                    .insert(
-                        id.clone(),
-                        Pending {
-                            input: input.clone(),
-                            created: std::time::Instant::now(),
-                        },
-                    );
-                Ok(ToolOutcome {
-                    status: "confirmation_required".to_owned(),
-                    approval_id: Some(id),
-                    message: description_for(&input),
-                    result: None,
-                })
-            }
-            _ => {
-                self.audit(&input, "denied", Some("tool is denied by default"))?;
-                Ok(ToolOutcome {
-                    status: "denied".to_owned(),
-                    approval_id: None,
-                    message: "Инструмент запрещён политикой P2".to_owned(),
-                    result: None,
-                })
-            }
+            "project.write_text" | "project.mkdir" => match self.permission_mode()? {
+                ToolPermissionMode::ReadOnly => self.denied(
+                    &input,
+                    "read-only permission mode",
+                    "Режим «Только чтение» запрещает изменять файлы",
+                ),
+                ToolPermissionMode::AutoProject => {
+                    self.audit(
+                        &input,
+                        "executing",
+                        Some("allowed in projects by permission mode"),
+                    )?;
+                    let value = self.execute(&input)?;
+                    let _ = self.audit(&input, "completed", Some("allowed in projects"));
+                    Ok(completed(value))
+                }
+                ToolPermissionMode::Confirm => self.require_confirmation(input),
+            },
+            "project.delete" => match self.permission_mode()? {
+                ToolPermissionMode::ReadOnly => self.denied(
+                    &input,
+                    "read-only permission mode",
+                    "Режим «Только чтение» запрещает удалять файлы",
+                ),
+                ToolPermissionMode::Confirm | ToolPermissionMode::AutoProject => {
+                    self.require_confirmation(input)
+                }
+            },
+            _ => self.denied(
+                &input,
+                "tool is denied by default",
+                "Инструмент запрещён политикой UAW",
+            ),
         }
+    }
+
+    fn denied(
+        &self,
+        input: &InvokeToolInput,
+        detail: &str,
+        message: &str,
+    ) -> Result<ToolOutcome, String> {
+        self.audit(input, "denied", Some(detail))?;
+        Ok(ToolOutcome {
+            status: "denied".to_owned(),
+            approval_id: None,
+            message: message.to_owned(),
+            result: None,
+        })
+    }
+
+    fn require_confirmation(&self, input: InvokeToolInput) -> Result<ToolOutcome, String> {
+        let id = approval_id(self.sequence.fetch_add(1, Ordering::Relaxed))?;
+        let message = description_for(&input);
+        // Do not create an executable pending approval unless its intent is audited.
+        self.audit(&input, "pending", Some("user confirmation required"))?;
+        self.pending
+            .lock()
+            .map_err(|_| "approval lock poisoned".to_owned())?
+            .insert(
+                id.clone(),
+                Pending {
+                    input,
+                    created: std::time::Instant::now(),
+                },
+            );
+        Ok(ToolOutcome {
+            status: "confirmation_required".to_owned(),
+            approval_id: Some(id),
+            message,
+            result: None,
+        })
     }
 
     pub fn confirm(&self, approval_id: &str, approve: bool) -> Result<ToolOutcome, String> {
@@ -178,6 +300,14 @@ impl ToolGateway {
                 message: "Операция отклонена пользователем".to_owned(),
                 result: None,
             });
+        }
+        // A mode change while an approval is pending must never widen access.
+        if self.permission_mode()? == ToolPermissionMode::ReadOnly {
+            return self.denied(
+                &pending.input,
+                "read-only permission mode changed before confirmation",
+                "Режим «Только чтение» отменил ожидающее изменение",
+            );
         }
         // Fail closed: a confirmed side effect is never started unless its authorization
         // record has been durably appended first.
@@ -371,6 +501,21 @@ fn tool(name: &str, description: &str, permission: &str) -> ToolView {
     }
 }
 
+fn write_permission(mode: ToolPermissionMode) -> &'static str {
+    match mode {
+        ToolPermissionMode::ReadOnly => "deny",
+        ToolPermissionMode::Confirm => "require-confirmation",
+        ToolPermissionMode::AutoProject => "allow",
+    }
+}
+
+fn delete_permission(mode: ToolPermissionMode) -> &'static str {
+    match mode {
+        ToolPermissionMode::ReadOnly => "deny",
+        ToolPermissionMode::Confirm | ToolPermissionMode::AutoProject => "require-confirmation",
+    }
+}
+
 fn completed(result: Value) -> ToolOutcome {
     ToolOutcome {
         status: "completed".to_owned(),
@@ -479,5 +624,100 @@ mod tests {
                 content: None
             })
             .is_err());
+    }
+
+    #[test]
+    fn permission_modes_enforce_and_persist_expected_access() {
+        let directory = tempdir().unwrap();
+        let root = directory.path().join("data");
+        let database = root.join("metadata").join("uaw.db");
+        Database::open(&database).unwrap();
+        let gateway = ToolGateway::open(&root).unwrap();
+        assert_eq!(
+            gateway.permission_mode().unwrap(),
+            ToolPermissionMode::Confirm
+        );
+
+        gateway
+            .set_permission_mode(ToolPermissionMode::ReadOnly)
+            .unwrap();
+        let denied = gateway
+            .invoke(InvokeToolInput {
+                tool: "project.write_text".to_owned(),
+                path: Some("denied.txt".to_owned()),
+                content: Some("no".to_owned()),
+            })
+            .unwrap();
+        assert_eq!(denied.status, "denied");
+        assert!(!root.join("projects").join("denied.txt").exists());
+
+        gateway
+            .set_permission_mode(ToolPermissionMode::AutoProject)
+            .unwrap();
+        let completed = gateway
+            .invoke(InvokeToolInput {
+                tool: "project.write_text".to_owned(),
+                path: Some("automatic.txt".to_owned()),
+                content: Some("allowed".to_owned()),
+            })
+            .unwrap();
+        assert_eq!(completed.status, "completed");
+        assert_eq!(
+            fs::read_to_string(root.join("projects").join("automatic.txt")).unwrap(),
+            "allowed"
+        );
+        let pending_delete = gateway
+            .invoke(InvokeToolInput {
+                tool: "project.delete".to_owned(),
+                path: Some("automatic.txt".to_owned()),
+                content: None,
+            })
+            .unwrap();
+        assert_eq!(pending_delete.status, "confirmation_required");
+        drop(gateway);
+
+        let reopened = ToolGateway::open(&root).unwrap();
+        assert_eq!(
+            reopened.permission_mode().unwrap(),
+            ToolPermissionMode::AutoProject
+        );
+        assert_eq!(
+            reopened
+                .list_tools()
+                .into_iter()
+                .find(|item| item.name == "project.write_text")
+                .unwrap()
+                .permission,
+            "allow"
+        );
+        assert_eq!(
+            reopened
+                .invoke(InvokeToolInput {
+                    tool: "command.execute".to_owned(),
+                    path: None,
+                    content: None,
+                })
+                .unwrap()
+                .status,
+            "denied"
+        );
+
+        reopened
+            .set_permission_mode(ToolPermissionMode::Confirm)
+            .unwrap();
+        let pending_write = reopened
+            .invoke(InvokeToolInput {
+                tool: "project.write_text".to_owned(),
+                path: Some("after-switch.txt".to_owned()),
+                content: Some("not written".to_owned()),
+            })
+            .unwrap();
+        let approval_id = pending_write.approval_id.expect("approval id");
+        reopened
+            .set_permission_mode(ToolPermissionMode::ReadOnly)
+            .unwrap();
+        let after_switch = reopened.confirm(&approval_id, true).unwrap();
+        assert_eq!(after_switch.status, "denied");
+        assert!(!root.join("projects").join("after-switch.txt").exists());
     }
 }
