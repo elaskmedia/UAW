@@ -600,6 +600,100 @@ pub fn install_component<F: FnMut(InstallProgress)>(
     )
 }
 
+/// Активирует уже распакованный и проверенный каталог компонента. Функция
+/// используется и сетевым установщиком, и импортом офлайн-пакета, поэтому оба
+/// пути получают один журнал, одну проверку исполняемого файла и один откат.
+pub(crate) fn activate_prepared_component(
+    storage_root: &Path,
+    spec: &ComponentSpec,
+    version: &str,
+    variant: &str,
+    sha256: &str,
+    staging_name: &str,
+    action: &str,
+) -> Result<PathBuf, String> {
+    if !matches!(action, "install" | "repair" | "update") {
+        return Err(format!("unknown installation action: {action}"));
+    }
+    safe_staging_name(staging_name)?;
+    let executables = component_executables(&spec.id);
+    recover_component(storage_root, &spec.id, executables)?;
+    let install_root = storage_root.join("engines");
+    let target_dir = install_root.join(&spec.id);
+    let staging = install_root.join(staging_name);
+    if !staging.is_dir() {
+        return Err("prepared component directory does not exist".to_owned());
+    }
+    let found_before = crate::hardware::find_managed_engine(storage_root, &spec.id, executables);
+    let record_result = read_record(storage_root, &spec.id);
+    let record_before = record_result.as_ref().ok().and_then(|value| value.as_ref());
+    let target_was_healthy = found_before.is_some();
+    let rollback = component_rollback_path(storage_root, &spec.id);
+    if !target_was_healthy && rollback.exists() {
+        fs::remove_dir_all(&rollback)
+            .map_err(|error| format!("cannot remove obsolete rollback version: {error}"))?;
+    }
+    let previous =
+        if target_was_healthy {
+            Some(record_before.map(StoredComponentRecord::summary).unwrap_or(
+                ComponentRecordSummary {
+                    version: "unknown".into(),
+                    variant: None,
+                    sha256: String::new(),
+                },
+            ))
+        } else {
+            None
+        };
+    let mut journal = ComponentJournal {
+        id: spec.id.clone(),
+        action: action.to_owned(),
+        phase: "prepared".into(),
+        staging: Some(staging_name.to_owned()),
+        version: Some(version.to_owned()),
+        variant: Some(variant.to_owned()),
+        sha256: Some(sha256.to_owned()),
+        previous,
+    };
+    write_journal(storage_root, &journal)?;
+
+    let activation = (|| -> Result<PathBuf, String> {
+        journal.phase = "old_removed".into();
+        write_journal(storage_root, &journal)?;
+        if target_was_healthy {
+            if rollback.exists() {
+                fs::remove_dir_all(&rollback)
+                    .map_err(|error| format!("cannot replace rollback version: {error}"))?;
+            }
+            if let Some(parent) = rollback.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("cannot create rollback directory: {error}"))?;
+            }
+            fs::rename(&target_dir, &rollback)
+                .map_err(|error| format!("cannot preserve previous version: {error}"))?;
+        } else if target_dir.exists() {
+            fs::remove_dir_all(&target_dir)
+                .map_err(|error| format!("cannot remove damaged install: {error}"))?;
+        }
+        fs::rename(&staging, &target_dir)
+            .map_err(|error| format!("cannot move installed files into place: {error}"))?;
+        journal.phase = "installed".into();
+        write_journal(storage_root, &journal)?;
+        let executable = crate::hardware::find_managed_engine(storage_root, &spec.id, executables)
+            .ok_or_else(|| "installed component has no expected executable".to_owned())?;
+        finalize_installed(storage_root, spec, &journal, &executable)?;
+        remove_journal(storage_root, &spec.id);
+        Ok(executable)
+    })();
+    match activation {
+        Ok(executable) => Ok(executable),
+        Err(error) => {
+            let _ = recover_component(storage_root, &spec.id, executables);
+            Err(error)
+        }
+    }
+}
+
 /// Управляет установкой компонента. Действия: install, repair, update и
 /// rollback. Перед изменением файлов незавершённая операция восстанавливается
 /// по журналу, поэтому сбой между переименованиями не теряет рабочую версию.
@@ -830,71 +924,24 @@ pub fn manage_component<F: FnMut(InstallProgress)>(
         return Err(error);
     }
 
-    let target_was_healthy = found_before.is_some();
-    let rollback = component_rollback_path(storage_root, &spec.id);
-    if !target_was_healthy && rollback.exists() {
-        fs::remove_dir_all(&rollback)
-            .map_err(|error| format!("cannot remove obsolete rollback version: {error}"))?;
-    }
-    let previous =
-        if target_was_healthy {
-            Some(record_before.map(StoredComponentRecord::summary).unwrap_or(
-                ComponentRecordSummary {
-                    version: "unknown".into(),
-                    variant: None,
-                    sha256: String::new(),
-                },
-            ))
+    let activation_action = if found_before.is_some() {
+        if action == "repair" {
+            "repair"
         } else {
-            None
-        };
-    let mut journal = ComponentJournal {
-        id: spec.id.clone(),
-        action: action.to_owned(),
-        phase: "prepared".into(),
-        staging: Some(staging_name),
-        version: Some(spec.version.clone()),
-        variant: Some(chosen.id.clone()),
-        sha256: Some(chosen.sha256.clone()),
-        previous,
-    };
-    write_journal(storage_root, &journal)?;
-
-    let activation = (|| -> Result<PathBuf, String> {
-        journal.phase = "old_removed".into();
-        write_journal(storage_root, &journal)?;
-        if target_was_healthy {
-            if rollback.exists() {
-                fs::remove_dir_all(&rollback)
-                    .map_err(|error| format!("cannot replace rollback version: {error}"))?;
-            }
-            if let Some(parent) = rollback.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("cannot create rollback directory: {error}"))?;
-            }
-            fs::rename(&target_dir, &rollback)
-                .map_err(|error| format!("cannot preserve previous version: {error}"))?;
-        } else if target_dir.exists() {
-            fs::remove_dir_all(&target_dir)
-                .map_err(|error| format!("cannot remove damaged install: {error}"))?;
+            "update"
         }
-        fs::rename(&staging, &target_dir)
-            .map_err(|error| format!("cannot move installed files into place: {error}"))?;
-        journal.phase = "installed".into();
-        write_journal(storage_root, &journal)?;
-        let executable = crate::hardware::find_managed_engine(storage_root, &spec.id, executables)
-            .ok_or_else(|| "installed component has no expected executable".to_owned())?;
-        finalize_installed(storage_root, &spec, &journal, &executable)?;
-        remove_journal(storage_root, &spec.id);
-        Ok(executable)
-    })();
-    let executable = match activation {
-        Ok(executable) => executable,
-        Err(error) => {
-            let _ = recover_component(storage_root, &spec.id, executables);
-            return Err(error);
-        }
+    } else {
+        "install"
     };
+    let executable = activate_prepared_component(
+        storage_root,
+        &spec,
+        &spec.version,
+        &chosen.id,
+        &chosen.sha256,
+        &staging_name,
+        activation_action,
+    )?;
     remove_download_files(&archive);
     progress(
         "done",

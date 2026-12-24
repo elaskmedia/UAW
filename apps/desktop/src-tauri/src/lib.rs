@@ -27,6 +27,12 @@ use uaw_core::hardware_profile::{
 use uaw_core::installer::install_ollama;
 use uaw_core::mcp::{McpCallInput, McpServerView, McpService, SaveMcpServerInput};
 use uaw_core::media::{FfmpegService, FrameExtractInput, MediaCapability, MediaConvertInput};
+use uaw_core::offline_packs::{
+    export_offline_pack, install_offline_pack,
+    offline_pack_candidates as list_offline_pack_candidates, preview_offline_pack,
+    OfflinePackCandidate, OfflinePackExportResult, OfflinePackInstallResult, OfflinePackPreview,
+    OfflinePackProgress,
+};
 use uaw_core::ollama_models::{
     catalog_view, list_installed_models, pull_model, ModelPullRegistry, OllamaModelCatalogView,
     OllamaModelPullResult,
@@ -46,6 +52,58 @@ use zeroize::Zeroize;
 #[derive(Default)]
 struct BackupTransferRegistry {
     cancellations: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+
+#[derive(Default)]
+struct OfflinePackRegistry {
+    cancellations: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+
+impl OfflinePackRegistry {
+    fn register(&self, operation_id: &str) -> Result<Arc<AtomicBool>, String> {
+        if operation_id.is_empty()
+            || operation_id.len() > 128
+            || !operation_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return Err("offline package operation identifier is invalid".to_owned());
+        }
+        let mut cancellations = self
+            .cancellations
+            .lock()
+            .map_err(|_| "offline package registry is unavailable".to_owned())?;
+        if cancellations.contains_key(operation_id) {
+            return Err("offline package operation is already running".to_owned());
+        }
+        let token = Arc::new(AtomicBool::new(false));
+        cancellations.insert(operation_id.to_owned(), Arc::clone(&token));
+        Ok(token)
+    }
+
+    fn cancel(&self, operation_id: &str) -> bool {
+        let Ok(cancellations) = self.cancellations.lock() else {
+            return false;
+        };
+        let Some(token) = cancellations.get(operation_id) else {
+            return false;
+        };
+        token.store(true, Ordering::SeqCst);
+        true
+    }
+
+    fn release(&self, operation_id: &str, token: &Arc<AtomicBool>) -> bool {
+        let Ok(mut cancellations) = self.cancellations.lock() else {
+            return false;
+        };
+        let matches = cancellations
+            .get(operation_id)
+            .is_some_and(|current| Arc::ptr_eq(current, token));
+        if matches {
+            cancellations.remove(operation_id);
+        }
+        matches
+    }
 }
 
 impl BackupTransferRegistry {
@@ -109,6 +167,128 @@ struct DesktopState {
     model_pulls: Arc<ModelPullRegistry>,
     backups: Arc<BackupService>,
     backup_transfers: Arc<BackupTransferRegistry>,
+    offline_packs: Arc<OfflinePackRegistry>,
+}
+
+#[tauri::command]
+async fn offline_pack_export(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    component_ids: Vec<String>,
+    destination: String,
+    operation_id: String,
+) -> Result<OfflinePackExportResult, String> {
+    let storage_root = {
+        let core = state
+            .core
+            .lock()
+            .map_err(|_| "Core state is unavailable".to_owned())?;
+        core.storage_root().to_path_buf()
+    };
+    let registry = Arc::clone(&state.offline_packs);
+    let cancel = registry.register(&operation_id)?;
+    let worker_cancel = Arc::clone(&cancel);
+    let worker_operation = operation_id.clone();
+    let progress_app = app.clone();
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        export_offline_pack(
+            &storage_root,
+            &component_ids,
+            Path::new(&destination),
+            &worker_operation,
+            &worker_cancel,
+            |progress: OfflinePackProgress| {
+                let _ = progress_app.emit("uaw://offline-pack-progress", &progress);
+            },
+        )
+    })
+    .await;
+    registry.release(&operation_id, &cancel);
+    joined.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn offline_pack_candidates(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<OfflinePackCandidate>, String> {
+    let storage_root = {
+        let core = state
+            .core
+            .lock()
+            .map_err(|_| "Core state is unavailable".to_owned())?;
+        core.storage_root().to_path_buf()
+    };
+    tauri::async_runtime::spawn_blocking(move || list_offline_pack_candidates(&storage_root))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn offline_pack_preview(
+    state: State<'_, DesktopState>,
+    source: String,
+) -> Result<OfflinePackPreview, String> {
+    let storage_root = {
+        let core = state
+            .core
+            .lock()
+            .map_err(|_| "Core state is unavailable".to_owned())?;
+        core.storage_root().to_path_buf()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        preview_offline_pack(&storage_root, Path::new(&source))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn offline_pack_install(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    source: String,
+    operation_id: String,
+) -> Result<OfflinePackInstallResult, String> {
+    let storage_root = {
+        let core = state
+            .core
+            .lock()
+            .map_err(|_| "Core state is unavailable".to_owned())?;
+        core.storage_root().to_path_buf()
+    };
+    let registry = Arc::clone(&state.offline_packs);
+    let cancel = registry.register(&operation_id)?;
+    let worker_cancel = Arc::clone(&cancel);
+    let worker_operation = operation_id.clone();
+    let progress_app = app.clone();
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        install_offline_pack(
+            &storage_root,
+            Path::new(&source),
+            &worker_operation,
+            &worker_cancel,
+            |progress: OfflinePackProgress| {
+                let _ = progress_app.emit("uaw://offline-pack-progress", &progress);
+            },
+        )
+    })
+    .await;
+    registry.release(&operation_id, &cancel);
+    let result = joined.map_err(|error| error.to_string())??;
+    if result
+        .components
+        .iter()
+        .any(|component| component.id == "comfyui")
+    {
+        let supervisor = Arc::clone(&state.engines);
+        let _ = tauri::async_runtime::spawn_blocking(move || supervisor.start_comfyui()).await;
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+fn offline_pack_cancel(state: State<'_, DesktopState>, operation_id: String) -> bool {
+    state.offline_packs.cancel(&operation_id)
 }
 
 #[tauri::command]
@@ -987,6 +1167,7 @@ pub fn run() {
                 model_pulls: Arc::new(ModelPullRegistry::default()),
                 backups,
                 backup_transfers: Arc::new(BackupTransferRegistry::default()),
+                offline_packs: Arc::new(OfflinePackRegistry::default()),
             });
             std::thread::spawn(move || {
                 let _ = auto_start.start_comfyui();
@@ -1067,6 +1248,11 @@ pub fn run() {
             backup_stage_restore,
             backup_take_notice,
             backup_restart,
+            offline_pack_export,
+            offline_pack_candidates,
+            offline_pack_preview,
+            offline_pack_install,
+            offline_pack_cancel,
             p9_blender_convert,
             p9_freecad_step
         ]);

@@ -13,6 +13,7 @@ pub mod installer;
 pub mod logging;
 pub mod mcp;
 pub mod media;
+pub mod offline_packs;
 pub mod ollama_models;
 pub mod ollama_setup;
 pub mod p1;
