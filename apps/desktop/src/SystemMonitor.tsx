@@ -14,7 +14,22 @@ export type SystemLoadSample = {
   logical_cores: number;
   uptime_seconds: number;
   ollama_running: boolean;
+  ollama_endpoint: string;
+  ollama_status: string;
+  comfy_endpoint: string | null;
+  comfy_status: string;
+  comfy_pid: number | null;
   active_generations: number;
+  tokens_per_second: number | null;
+  last_generation: {
+    provider: string;
+    model: string;
+    mode?: "local" | "cloud";
+    output_tokens: number;
+    tokens_per_second: number;
+    duration_ms: number;
+    completed_at_unix_ms: number;
+  } | null;
 };
 
 type MonitorContext = { sample: SystemLoadSample | null; history: SystemLoadSample[]; t: Translate; localeTag: string };
@@ -34,6 +49,14 @@ const clampPercent = (value: number | null | undefined) => value == null ? null 
 const usagePercent = (used: number | null, total: number | null) => used == null || !total ? null : clampPercent((used / total) * 100);
 const gibibytes = (bytes: number | null, t: Translate) => bytes == null ? t("common.noData") : (bytes / 1073741824).toFixed(1) + " " + t("unit.gib");
 const clockText = (unixMs: number, localeTag: string) => new Date(unixMs).toLocaleTimeString(localeTag, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const serverStatusKey = (status: string) => {
+  if (["online", "running"].includes(status)) return "server.running";
+  if (status === "starting") return "server.starting";
+  if (status === "error") return "server.error";
+  if (status === "not_installed") return "server.notInstalled";
+  if (status === "stopped") return "server.stopped";
+  return "server.offline";
+};
 function uptimeText(seconds: number, t: Translate) {
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor((seconds % 86400) / 3600);
@@ -140,6 +163,48 @@ export const MONITOR_WIDGETS: MonitorWidget[] = [
         </div>
       </article>
     ),
+  },
+  {
+    id: "servers",
+    titleKey: "monitor.widgetServers",
+    descriptionKey: "monitor.widgetServersDesc",
+    defaultEnabled: true,
+    render: ({ sample, t, localeTag }) => {
+      const ollamaStatus = sample?.ollama_status ?? (sample?.ollama_running ? "online" : "offline");
+      const comfyStatus = sample?.comfy_status ?? "not_installed";
+      const last = sample?.last_generation ?? null;
+      const speed = last ? `${last.tokens_per_second.toFixed(1)} ${t("monitor.tokensPerSecond")}` : t("common.noData");
+      return (
+        <article className="monitor-card servers-card">
+          <div className="monitor-card-head">
+            <div><h3>{t("monitor.serversTitle")}</h3><p>{t("monitor.serversSubtitle")}</p></div>
+            <span className="server-speed"><strong>{speed}</strong><small>{t("monitor.lastGenerationSpeed")}</small></span>
+          </div>
+          <div className="server-grid">
+            <section className="server-card">
+              <div className="server-card-head"><div><span className="server-kind">LLM</span><h4>Ollama</h4></div><span className={`status-pill ${ollamaStatus === "online" ? "online" : ""}`}>{t(serverStatusKey(ollamaStatus))}</span></div>
+              <code>{sample?.ollama_endpoint ?? "http://127.0.0.1:11434"}</code>
+              <div className="server-facts">
+                <div><span>{t("monitor.activeGenerations")}</span><strong>{sample?.active_generations ?? 0}</strong></div>
+                <div><span>{t("monitor.lastModel")}</span><strong title={last?.model}>{last?.model ?? "—"}</strong></div>
+                <div><span>{t("monitor.lastRequest")}</span><strong>{last ? clockText(last.completed_at_unix_ms, localeTag) : "—"}</strong></div>
+              </div>
+              {last ? <p>{t("monitor.generationSummary", { provider: last.provider, tokens: last.output_tokens, ms: last.duration_ms })}</p> : <p>{t("monitor.noGenerationYet")}</p>}
+            </section>
+            <section className="server-card">
+              <div className="server-card-head"><div><span className="server-kind">IMAGE</span><h4>ComfyUI</h4></div><span className={`status-pill ${comfyStatus === "running" ? "online" : ""}`}>{t(serverStatusKey(comfyStatus))}</span></div>
+              <code>{sample?.comfy_endpoint ?? t("monitor.endpointNotAssigned")}</code>
+              <div className="server-facts">
+                <div><span>{t("monitor.processPid")}</span><strong>{sample?.comfy_pid ?? "—"}</strong></div>
+                <div><span>{t("monitor.serverMode")}</span><strong>Loopback</strong></div>
+                <div><span>{t("monitor.runtimeOwner")}</span><strong>UAW</strong></div>
+              </div>
+              <p>{t("monitor.comfyHint")}</p>
+            </section>
+          </div>
+        </article>
+      );
+    },
   },
 ];
 

@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_ATTACHMENT_BYTES: usize = 250_000;
 const MAX_ATTACHMENTS: usize = 8;
@@ -148,6 +148,50 @@ pub struct SendMessageResult {
     pub assistant_message: MessageView,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct GenerationRateSample {
+    pub provider: String,
+    pub model: String,
+    pub mode: ChatMode,
+    pub output_tokens: u64,
+    pub tokens_per_second: f64,
+    pub duration_ms: u64,
+    pub completed_at_unix_ms: u64,
+}
+
+#[derive(Debug, Default)]
+struct GenerationUsage {
+    output_tokens: Option<u64>,
+    duration_ns: Option<u64>,
+}
+
+struct ActiveGeneration {
+    cancel: Arc<AtomicBool>,
+    mode: Option<ChatMode>,
+}
+
+impl GenerationUsage {
+    fn measure(&self, elapsed: Duration) -> Option<(u64, f64, u64)> {
+        let tokens = self.output_tokens.filter(|value| *value > 0)?;
+        let duration_ns = self
+            .duration_ns
+            .filter(|value| *value > 0)
+            .unwrap_or_else(|| u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX));
+        if duration_ns == 0 {
+            return None;
+        }
+        let tokens_per_second = (tokens as f64) * 1_000_000_000.0 / (duration_ns as f64);
+        if !tokens_per_second.is_finite() {
+            return None;
+        }
+        Some((
+            tokens,
+            tokens_per_second,
+            ((duration_ns as f64) / 1_000_000.0).round().max(1.0) as u64,
+        ))
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct GenerationSettings {
     pub temperature: f64,
@@ -157,6 +201,7 @@ pub struct GenerationSettings {
 #[derive(Debug, Clone)]
 struct Provider {
     id: i64,
+    name: String,
     mode: ChatMode,
     kind: ProviderKind,
     base_url: String,
@@ -184,7 +229,8 @@ struct ApiMessage {
 
 pub struct P1Service {
     connection: Mutex<Connection>,
-    cancellations: Mutex<HashMap<i64, Arc<AtomicBool>>>,
+    cancellations: Mutex<HashMap<i64, ActiveGeneration>>,
+    last_generation: Mutex<Option<GenerationRateSample>>,
 }
 
 impl P1Service {
@@ -204,6 +250,7 @@ impl P1Service {
         Ok(Self {
             connection: Mutex::new(connection),
             cancellations: Mutex::new(HashMap::new()),
+            last_generation: Mutex::new(None),
         })
     }
 
@@ -547,17 +594,32 @@ impl P1Service {
 
     pub fn cancel(&self, conversation_id: i64) -> bool {
         if let Ok(map) = self.cancellations.lock() {
-            if let Some(flag) = map.get(&conversation_id) {
-                flag.store(true, Ordering::SeqCst);
+            if let Some(active) = map.get(&conversation_id) {
+                active.cancel.store(true, Ordering::SeqCst);
                 return true;
             }
         }
         false
     }
 
-    /// Number of generations reserving a cancellation slot right now.
-    pub fn active_generations(&self) -> usize {
-        self.cancellations.lock().map(|map| map.len()).unwrap_or(0)
+    /// Number of local generations reserving a cancellation slot right now.
+    pub fn active_local_generations(&self) -> usize {
+        self.cancellations
+            .lock()
+            .map(|map| {
+                map.values()
+                    .filter(|active| active.mode == Some(ChatMode::Local))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Last completed local generation for the server monitor.
+    pub fn last_generation_rate(&self) -> Option<GenerationRateSample> {
+        self.last_generation
+            .lock()
+            .ok()
+            .and_then(|sample| sample.clone())
     }
 
     pub fn reserve_cancellation(&self, conversation_id: i64) -> Result<Arc<AtomicBool>, String> {
@@ -569,7 +631,13 @@ impl P1Service {
             return Err("generation is already active for this conversation".to_owned());
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        cancellations.insert(conversation_id, Arc::clone(&cancel));
+        cancellations.insert(
+            conversation_id,
+            ActiveGeneration {
+                cancel: Arc::clone(&cancel),
+                mode: None,
+            },
+        );
         Ok(cancel)
     }
 
@@ -579,7 +647,7 @@ impl P1Service {
         };
         let matches = cancellations
             .get(&conversation_id)
-            .is_some_and(|registered| Arc::ptr_eq(registered, cancel));
+            .is_some_and(|registered| Arc::ptr_eq(&registered.cancel, cancel));
         if matches {
             cancellations.remove(&conversation_id);
         }
@@ -729,18 +797,27 @@ impl P1Service {
                 .cancellations
                 .lock()
                 .map_err(|_| "cancel lock poisoned".to_owned())?;
-            if let Some(existing) = cancellations.get(&conversation.id) {
-                if !Arc::ptr_eq(existing, &cancel) {
+            if let Some(existing) = cancellations.get_mut(&conversation.id) {
+                if !Arc::ptr_eq(&existing.cancel, &cancel) {
                     return Err("generation is already active for this conversation".to_owned());
                 }
+                existing.mode = Some(conversation.mode);
             } else {
-                cancellations.insert(conversation.id, Arc::clone(&cancel));
+                cancellations.insert(
+                    conversation.id,
+                    ActiveGeneration {
+                        cancel: Arc::clone(&cancel),
+                        mode: Some(conversation.mode),
+                    },
+                );
             }
         }
 
         let key = provider_key(&provider)?;
         let client = http_client(conversation.mode)?;
         let mut assistant_text = String::new();
+        let mut usage = GenerationUsage::default();
+        let started = Instant::now();
         let stream_result = match provider.kind {
             ProviderKind::Ollama => self.stream_ollama(
                 &client,
@@ -751,6 +828,7 @@ impl P1Service {
                 &cancel,
                 &mut on_delta,
                 &mut assistant_text,
+                &mut usage,
             ),
             ProviderKind::OpenAiCompatible => self.stream_openai(
                 &client,
@@ -761,10 +839,28 @@ impl P1Service {
                 &cancel,
                 &mut on_delta,
                 &mut assistant_text,
+                &mut usage,
             ),
         };
 
         self.release_cancellation(conversation.id, &cancel);
+        if stream_result.is_ok() && conversation.mode == ChatMode::Local {
+            if let Some((output_tokens, tokens_per_second, duration_ms)) =
+                usage.measure(started.elapsed())
+            {
+                if let Ok(mut slot) = self.last_generation.lock() {
+                    *slot = Some(GenerationRateSample {
+                        provider: provider.name.clone(),
+                        model: conversation.model.clone(),
+                        mode: conversation.mode,
+                        output_tokens,
+                        tokens_per_second,
+                        duration_ms,
+                        completed_at_unix_ms: now_ms().max(0) as u64,
+                    });
+                }
+            }
+        }
         let assistant_message = match stream_result {
             Ok(()) => self.insert_message(
                 conversation.id,
@@ -808,6 +904,7 @@ impl P1Service {
         cancel: &AtomicBool,
         on_delta: &mut F,
         output: &mut String,
+        usage: &mut GenerationUsage,
     ) -> Result<(), String>
     where
         F: FnMut(&str) -> Result<(), String>,
@@ -858,6 +955,12 @@ impl P1Service {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             append_delta(output, delta, on_delta)?;
+            if let Some(tokens) = value
+                .pointer("/usage/completion_tokens")
+                .and_then(Value::as_u64)
+            {
+                usage.output_tokens = Some(tokens);
+            }
         }
         if output.is_empty() {
             return Err("provider returned an empty response".to_owned());
@@ -876,6 +979,7 @@ impl P1Service {
         cancel: &AtomicBool,
         on_delta: &mut F,
         output: &mut String,
+        usage: &mut GenerationUsage,
     ) -> Result<(), String>
     where
         F: FnMut(&str) -> Result<(), String>,
@@ -913,6 +1017,8 @@ impl P1Service {
                 append_delta(output, delta, on_delta)?;
             }
             if value.get("done").and_then(Value::as_bool) == Some(true) {
+                usage.output_tokens = value.get("eval_count").and_then(Value::as_u64);
+                usage.duration_ns = value.get("eval_duration").and_then(Value::as_u64);
                 break;
             }
         }
@@ -968,7 +1074,7 @@ impl P1Service {
             "SELECT id,name,mode,kind,base_url,default_model,api_key_cipher,enabled FROM providers WHERE id=?1",
             params![id], |row| {
                 let mode: String = row.get(2)?; let kind: String = row.get(3)?;
-                Ok(Provider { id: row.get(0)?,
+                Ok(Provider { id: row.get(0)?, name: row.get(1)?,
                     mode: ChatMode::parse(&mode).unwrap_or(ChatMode::Local),
                     kind: ProviderKind::parse(&kind).unwrap_or(ProviderKind::Ollama),
                     base_url: row.get(4)?, default_model: row.get(5)?, api_key_cipher: row.get(6)?,
@@ -1494,5 +1600,44 @@ mod tests {
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+    }
+
+    #[test]
+    fn generation_usage_prefers_provider_token_duration() {
+        let usage = GenerationUsage {
+            output_tokens: Some(20),
+            duration_ns: Some(500_000_000),
+        };
+        let (tokens, speed, duration_ms) =
+            usage.measure(Duration::from_secs(10)).expect("measurement");
+        assert_eq!(tokens, 20);
+        assert!((speed - 40.0).abs() < f64::EPSILON);
+        assert_eq!(duration_ms, 500);
+        assert!(GenerationUsage::default()
+            .measure(Duration::from_secs(1))
+            .is_none());
+    }
+
+    #[test]
+    fn active_server_counter_includes_only_local_generations() {
+        let directory = tempdir().unwrap();
+        Database::open(&directory.path().join("metadata").join("uaw.db")).unwrap();
+        let service = P1Service::open(directory.path()).unwrap();
+        let cancel = service.reserve_cancellation(1).unwrap();
+        assert_eq!(service.active_local_generations(), 0);
+        {
+            let mut cancellations = service.cancellations.lock().unwrap();
+            cancellations.get_mut(&1).unwrap().mode = Some(ChatMode::Local);
+        }
+        assert_eq!(service.active_local_generations(), 1);
+        service
+            .cancellations
+            .lock()
+            .unwrap()
+            .get_mut(&1)
+            .unwrap()
+            .mode = Some(ChatMode::Cloud);
+        assert_eq!(service.active_local_generations(), 0);
+        assert!(service.release_cancellation(1, &cancel));
     }
 }

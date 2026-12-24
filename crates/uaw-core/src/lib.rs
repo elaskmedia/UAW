@@ -4,6 +4,7 @@ pub mod components;
 pub mod config;
 pub mod db;
 pub mod documents;
+pub mod engine_supervisor;
 pub mod external_engines;
 pub mod hardware;
 pub mod hardware_profile;

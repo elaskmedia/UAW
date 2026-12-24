@@ -81,6 +81,7 @@ pub struct EngineStatus {
     pub id: String,
     pub capability: String,
     pub available: bool,
+    pub installed: bool,
     pub executable: Option<String>,
     pub detail: String,
 }
@@ -945,14 +946,27 @@ pub fn detect_engines_with_root(
         executable_status("python", None, storage_root, "runtime", &["python.exe"]),
         executable_status("node", None, storage_root, "browser", &["node.exe"]),
     ];
-    result.push(match comfyui_url.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(url) => EngineStatus {
-            id: "comfyui".into(), capability: "image".into(), available: false, executable: None,
-            detail: format!("Настроен endpoint {url}; подключение проверяется отдельным действием Setup Center"),
-        },
-        None => EngineStatus {
-            id: "comfyui".into(), capability: "image".into(), available: false, executable: None,
-            detail: "COMFYUI endpoint не настроен; автоматический поиск установки не выполнялся".into(),
+    let managed_comfy = storage_root.and_then(|root| {
+        let python = find_managed_engine(root, "comfyui", &["python.exe", "python"])?;
+        find_managed_engine(root, "comfyui", &["main.py"])?;
+        Some(python)
+    });
+    let configured_url = comfyui_url.map(str::trim).filter(|value| !value.is_empty());
+    let comfy_installed = managed_comfy.is_some();
+    result.push(EngineStatus {
+        id: "comfyui".into(),
+        capability: "image".into(),
+        available: comfy_installed || configured_url.is_some(),
+        installed: comfy_installed,
+        executable: managed_comfy
+            .as_ref()
+            .map(|path| path.to_string_lossy().to_string()),
+        detail: if comfy_installed {
+            "Портативная сборка найдена; запуском и проверкой управляет UAW".into()
+        } else if let Some(url) = configured_url {
+            format!("Настроен endpoint {url}; локальная сборка не установлена")
+        } else {
+            "ComfyUI не установлен; установите портативную сборку в Setup Center".into()
         },
     });
     result
@@ -969,11 +983,13 @@ fn executable_status(
         (Some(root), Some(component_id)) => find_managed_engine(root, component_id, names),
         _ => None,
     };
+    let installed = managed.is_some();
     let found = managed.or_else(|| find_in_path(names));
     EngineStatus {
         id: id.to_owned(),
         capability: capability.to_owned(),
         available: found.is_some(),
+        installed,
         executable: found
             .as_ref()
             .map(|path| path.to_string_lossy().to_string()),
@@ -1090,7 +1106,9 @@ mod tests {
         for engine in detect_engines(None) {
             if !engine.available {
                 assert!(
-                    engine.detail.contains("Не найден") || engine.detail.contains("не настроен")
+                    engine.detail.contains("Не найден")
+                        || engine.detail.contains("не настроен")
+                        || engine.detail.contains("не установлен")
                 );
             }
         }

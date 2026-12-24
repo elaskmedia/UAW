@@ -7,6 +7,7 @@ use uaw_core::components::{components, install_component, ComponentInstallResult
 use uaw_core::documents::{
     ConvertDocumentInput, CreateDocumentInput, DocumentContent, DocumentInfo, DocumentService,
 };
+use uaw_core::engine_supervisor::{EngineCheck, EngineRuntimeStatus, EngineSupervisor};
 use uaw_core::external_engines::{ExternalEngineService, ModelConvertInput};
 use uaw_core::hardware::{detect_engines_with_root, detect_hardware, EngineStatus, HardwareReport};
 use uaw_core::hardware_profile::{
@@ -25,7 +26,7 @@ use uaw_core::p1::{
     ConversationView, CreateConversationInput, GenerationSettings, MessageView, P1Service,
     ProviderView, SaveProviderInput, SendMessageInput, SendMessageResult,
 };
-use uaw_core::system_monitor::{sample_system_load, SystemLoadSample};
+use uaw_core::system_monitor::{sample_system_load, ServerMonitorInput, SystemLoadSample};
 use uaw_core::tools::{InvokeToolInput, ToolAuditView, ToolGateway, ToolOutcome, ToolView};
 use uaw_core::{P0Application, P0Status};
 
@@ -38,6 +39,7 @@ struct DesktopState {
     mcp: Arc<McpService>,
     media: Arc<FfmpegService>,
     comfy: Arc<ComfyService>,
+    engines: Arc<EngineSupervisor>,
     external: Arc<ExternalEngineService>,
     model_pulls: Arc<ModelPullRegistry>,
 }
@@ -457,6 +459,49 @@ fn p4_engines(state: State<'_, DesktopState>) -> Result<Vec<EngineStatus>, Strin
 }
 
 #[tauri::command]
+async fn p4_engine_checks(state: State<'_, DesktopState>) -> Result<Vec<EngineCheck>, String> {
+    let supervisor = Arc::clone(&state.engines);
+    tauri::async_runtime::spawn_blocking(move || supervisor.check_installed_engines())
+        .await
+        .map_err(|error| format!("engine check worker failed: {error}"))
+}
+
+#[tauri::command]
+fn p4_comfy_engine_status(state: State<'_, DesktopState>) -> EngineRuntimeStatus {
+    state.engines.refresh_comfy_status()
+}
+
+#[tauri::command]
+async fn p4_comfy_engine_start(
+    state: State<'_, DesktopState>,
+) -> Result<EngineRuntimeStatus, String> {
+    let supervisor = Arc::clone(&state.engines);
+    tauri::async_runtime::spawn_blocking(move || supervisor.start_comfyui())
+        .await
+        .map_err(|error| format!("ComfyUI start worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p4_comfy_engine_stop(
+    state: State<'_, DesktopState>,
+) -> Result<EngineRuntimeStatus, String> {
+    let supervisor = Arc::clone(&state.engines);
+    tauri::async_runtime::spawn_blocking(move || supervisor.stop_comfyui())
+        .await
+        .map_err(|error| format!("ComfyUI stop worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p4_comfy_engine_check(
+    state: State<'_, DesktopState>,
+) -> Result<EngineRuntimeStatus, String> {
+    let supervisor = Arc::clone(&state.engines);
+    tauri::async_runtime::spawn_blocking(move || supervisor.check_comfyui())
+        .await
+        .map_err(|error| format!("ComfyUI health worker failed: {error}"))?
+}
+
+#[tauri::command]
 fn p5_components_catalog() -> Vec<ComponentSpec> {
     components()
 }
@@ -469,9 +514,19 @@ fn p5_system_load(state: State<'_, DesktopState>) -> Result<SystemLoadSample, St
         .map_err(|_| "Core state is unavailable".to_owned())?
         .storage_root()
         .to_path_buf();
+    let comfy = state.engines.refresh_comfy_status();
     Ok(sample_system_load(
         &storage_root,
-        state.p1.active_generations(),
+        state.p1.active_local_generations(),
+        ServerMonitorInput {
+            comfy_endpoint: comfy.endpoint,
+            comfy_status: comfy.lifecycle.as_str().to_owned(),
+            comfy_pid: comfy.pid,
+            last_generation: state
+                .p1
+                .last_generation_rate()
+                .filter(|sample| sample.mode == uaw_core::p1::ChatMode::Local),
+        },
     ))
 }
 
@@ -490,13 +545,18 @@ async fn p5_component_install(
         core.storage_root().to_path_buf()
     };
     let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         install_component(&storage_root, &component, variant.as_deref(), |progress| {
             let _ = handle.emit("uaw://install-progress", &progress);
         })
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())??;
+    if result.id == "comfyui" {
+        let supervisor = Arc::clone(&state.engines);
+        let _ = tauri::async_runtime::spawn_blocking(move || supervisor.start_comfyui()).await;
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -671,10 +731,15 @@ pub fn run() {
                 ComfyService::from_environment_with_storage(application.storage_root())
                     .map_err(std::io::Error::other)?,
             );
+            let engines = Arc::new(
+                EngineSupervisor::open(application.storage_root(), Arc::clone(&comfy))
+                    .map_err(std::io::Error::other)?,
+            );
             let external = Arc::new(
                 ExternalEngineService::open(application.storage_root())
                     .map_err(std::io::Error::other)?,
             );
+            let auto_start = Arc::clone(&engines);
             app.manage(DesktopState {
                 core: Mutex::new(application),
                 p1,
@@ -684,8 +749,12 @@ pub fn run() {
                 mcp,
                 media,
                 comfy,
+                engines,
                 external,
                 model_pulls: Arc::new(ModelPullRegistry::default()),
+            });
+            std::thread::spawn(move || {
+                let _ = auto_start.start_comfyui();
             });
             Ok(())
         })
@@ -734,6 +803,11 @@ pub fn run() {
             p4_hardware_setup,
             p4_save_hardware_profile,
             p4_engines,
+            p4_engine_checks,
+            p4_comfy_engine_status,
+            p4_comfy_engine_start,
+            p4_comfy_engine_stop,
+            p4_comfy_engine_check,
             p4_media_capability,
             p4_media_convert,
             p4_extract_frames,
@@ -754,9 +828,11 @@ pub fn run() {
         .expect("failed to build the UAW desktop shell");
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-            if let Ok(mut application) = app_handle.state::<DesktopState>().core.lock() {
+            let state = app_handle.state::<DesktopState>();
+            state.engines.shutdown();
+            if let Ok(mut application) = state.core.lock() {
                 let _ = application.shutdown();
-            }
+            };
         }
     });
 }

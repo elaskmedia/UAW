@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { APP_INFO, SUPPORT } from "./branding";
 import { BrandMark, SplashScreen, type SplashPhase } from "./BrandAnimation";
 import { Icon } from "./Icon";
@@ -12,6 +12,8 @@ import {
 } from "./OllamaModels";
 import { SystemMonitor } from "./SystemMonitor";
 import { LANGUAGES, useI18n } from "./i18n";
+import { Select } from "./Select";
+import { playNotificationSound, type NotificationTone } from "./notifications";
 import uawLogo from "./assets/uaw-logo.png";
 
 type Mode = "local" | "cloud";
@@ -127,7 +129,21 @@ type HardwareSetupView = {
   advice: HardwareProfileAdvice;
   selected_profile: HardwareProfile | null;
 };
-type EngineStatus = { id: string; capability: string; available: boolean; executable: string | null; detail: string };
+type EngineStatus = { id: string; capability: string; available: boolean; installed: boolean; executable: string | null; detail: string };
+type EngineLifecycle = "not_installed" | "stopped" | "starting" | "running" | "error";
+type EngineRuntimeStatus = {
+  id: string;
+  lifecycle: EngineLifecycle;
+  installed: boolean;
+  executable: string | null;
+  endpoint: string | null;
+  pid: number | null;
+  started_at_unix_ms: number | null;
+  detail: string;
+  log_tail: string[];
+};
+type EngineCheck = { id: string; installed: boolean; executable: string | null; version: string | null; detail: string };
+type Toast = { id: number; tone: NotificationTone; title: string; message?: string };
 type MediaCapability = { available: boolean; executable: string | null; version: string | null };
 type ComfyCapability = { available: boolean; endpoint: string | null; scope: string };
 
@@ -178,6 +194,7 @@ function App() {
   const adviceBasisLabel: Record<HardwareProfileAdvice["basis"], string> = {
     measured: t("basis.measured"), partial: t("basis.partial"), insufficient: t("basis.insufficient"),
   };
+  const engineLifecycleLabel = (status: EngineLifecycle) => t(`engines.lifecycle.${status}`);
   const [view, setView] = useState<View>("chat");
   const [theme, setTheme] = useState(() => localStorage.getItem("uaw-theme") ?? "dark");
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -225,6 +242,8 @@ function App() {
   const [hardwareProfileChoice, setHardwareProfileChoice] = useState<HardwareProfile | "auto">("auto");
   const [hideSoftwareAdapters, setHideSoftwareAdapters] = useState(true);
   const [engines, setEngines] = useState<EngineStatus[]>([]);
+  const [engineChecks, setEngineChecks] = useState<EngineCheck[]>([]);
+  const [comfyRuntime, setComfyRuntime] = useState<EngineRuntimeStatus | null>(null);
   const [mediaCapability, setMediaCapability] = useState<MediaCapability | null>(null);
   const [mediaSource, setMediaSource] = useState("input.mp4");
   const [mediaDestination, setMediaDestination] = useState("output.mp3");
@@ -237,6 +256,9 @@ function App() {
   const [modelDestination, setModelDestination] = useState("output.stl");
   const [modelResult, setModelResult] = useState("");
   const [advanced, setAdvanced] = useState(() => localStorage.getItem("uaw-advanced") === "1");
+  const [notificationsEnabled, setNotificationsEnabled] = useState(() => localStorage.getItem("uaw-notify-enabled") !== "0");
+  const [notificationSound, setNotificationSound] = useState(() => localStorage.getItem("uaw-notify-sound") !== "0");
+  const [toasts, setToasts] = useState<Toast[]>([]);
   const [overlay, setOverlay] = useState<"support" | "about" | null>(null);
   const [wizardBusy, setWizardBusy] = useState<string | null>(null);
   const [wizardNote, setWizardNote] = useState<string | null>(null);
@@ -256,10 +278,51 @@ function App() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [splashPhase, setSplashPhase] = useState<SplashPhase>("visible");
   const selectedIdRef = useRef<number | null>(null);
+  const tasksRef = useRef<AgentTask[]>([]);
+  const toastIdRef = useRef(0);
+  const tRef = useRef(t);
 
   const active = useMemo(() => conversations.find((item) => item.id === selectedId) ?? null, [conversations, selectedId]);
   const modeProviders = useMemo(() => providers.filter((item) => item.enabled && item.mode === newMode), [providers, newMode]);
   const hasEnabledProvider = useMemo(() => providers.some((item) => item.enabled), [providers]);
+
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+
+  useEffect(() => {
+    localStorage.setItem("uaw-notify-enabled", notificationsEnabled ? "1" : "0");
+    localStorage.setItem("uaw-notify-sound", notificationSound ? "1" : "0");
+  }, [notificationsEnabled, notificationSound]);
+
+  const notify = useCallback((tone: NotificationTone, title: string, message?: string) => {
+    if (localStorage.getItem("uaw-notify-enabled") === "0") return;
+    const id = ++toastIdRef.current;
+    setToasts((current) => [...current.slice(-3), { id, tone, title, message }]);
+    if (localStorage.getItem("uaw-notify-sound") !== "0") playNotificationSound(tone);
+    window.setTimeout(() => {
+      setToasts((current) => current.filter((toast) => toast.id !== id));
+    }, 6500);
+  }, []);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((current) => current.filter((toast) => toast.id !== id));
+  }, []);
+
+  const applyTasks = useCallback((next: AgentTask[], notifyChanges = true) => {
+    const previous = new Map(tasksRef.current.map((task) => [task.id, task]));
+    if (notifyChanges && tasksRef.current.length > 0) {
+      next.forEach((task) => {
+        const before = previous.get(task.id);
+        if (!before || before.status === task.status) return;
+        if (task.status === "completed") notify("success", tRef.current("notify.taskCompleteTitle"), task.goal);
+        else if (task.status === "failed") notify("error", tRef.current("notify.taskFailedTitle"), task.error ?? task.goal);
+        else if (task.status === "awaiting_confirmation") notify("attention", tRef.current("notify.taskAttentionTitle"), task.goal);
+      });
+    }
+    tasksRef.current = next;
+    setTasks(next);
+  }, [notify]);
 
   useEffect(() => {
     localStorage.setItem("uaw-advanced", advanced ? "1" : "0");
@@ -273,20 +336,30 @@ function App() {
   useEffect(() => {
     void invoke<DocumentInfo[]>("p3_list_documents").then(setDocuments).catch(() => undefined);
     void invoke<McpServer[]>("p2_list_mcp").then(setMcpServers).catch(() => undefined);
-    void invoke<AgentTask[]>("p2_list_tasks").then(setTasks).catch(() => undefined);
+    void invoke<AgentTask[]>("p2_list_tasks").then((items) => applyTasks(items, false)).catch(() => undefined);
     void invoke<EngineStatus[]>("p4_engines").then(setEngines).catch(() => undefined);
     void invoke<MediaCapability>("p4_media_capability").then(setMediaCapability).catch(() => undefined);
     void invoke<ComfyCapability>("p5_comfy_capability").then(setComfyCapability).catch(() => undefined);
+    void invoke<EngineRuntimeStatus>("p4_comfy_engine_status").then(setComfyRuntime).catch(() => undefined);
     void invoke<ComponentSpec[]>("p5_components_catalog").then(setComponentCatalog).catch(() => undefined);
-  }, []);
+  }, [applyTasks]);
 
   useEffect(() => {
     const refresh = () => {
-      void invoke<AgentTask[]>("p2_list_tasks").then(setTasks).catch(() => undefined);
+      void invoke<AgentTask[]>("p2_list_tasks").then((items) => applyTasks(items)).catch(() => undefined);
+      void invoke<EngineRuntimeStatus>("p4_comfy_engine_status").then((status) => {
+        setComfyRuntime(status);
+        void invoke<ComfyCapability>("p5_comfy_capability").then(setComfyCapability).catch(() => undefined);
+      }).catch(() => undefined);
     };
     const timer = window.setInterval(refresh, 3000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [applyTasks]);
+
+  useEffect(() => {
+    if (view !== "setup" || splashPhase === "visible") return;
+    void refreshEngineState(true);
+  }, [view, splashPhase]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -309,13 +382,16 @@ function App() {
     let unlistenError: (() => void) | undefined;
     let unlistenInstall: (() => void) | undefined;
     let unlistenModelPull: (() => void) | undefined;
+    let unlistenUpdate: (() => void) | undefined;
     void listen<{ conversation_id: number; delta: string }>("uaw://chat-delta", (event) => {
       if (event.payload.conversation_id === selectedIdRef.current) {
         setStreamingText((current) => current + event.payload.delta);
       }
     }).then((fn) => { unlistenDelta = fn; });
     void listen<{ conversation_id: number; error: string }>("uaw://chat-error", (event) => {
-      if (event.payload.conversation_id === selectedIdRef.current) setError(event.payload.error);
+      if (event.payload.conversation_id === selectedIdRef.current) {
+        setError(event.payload.error);
+      }
     }).then((fn) => { unlistenError = fn; });
     void listen<InstallProgress>("uaw://install-progress", (event) => {
       setInstallProgress(event.payload);
@@ -323,13 +399,20 @@ function App() {
     void listen<OllamaModelPullProgress>("uaw://model-pull-progress", (event) => {
       setModelPullProgress((current) => ({ ...current, [event.payload.model]: event.payload }));
     }).then((fn) => { unlistenModelPull = fn; });
+    void listen<{ version?: string }>("uaw://update-available", (event) => {
+      notify(
+        "update",
+        tRef.current("notify.updateTitle"),
+        tRef.current("notify.updateText", { version: event.payload.version ?? "" }),
+      );
+    }).then((fn) => { unlistenUpdate = fn; });
     return () => {
       disposed = true;
       window.clearTimeout(minimumTimer);
       window.clearTimeout(leaveTimer);
-      unlistenDelta?.(); unlistenError?.(); unlistenInstall?.(); unlistenModelPull?.();
+      unlistenDelta?.(); unlistenError?.(); unlistenInstall?.(); unlistenModelPull?.(); unlistenUpdate?.();
     };
-  }, []);
+  }, [notify]);
 
   useEffect(() => {
     if (splashPhase !== "hidden") return;
@@ -488,8 +571,12 @@ function App() {
       setAttachments([]);
       setMessages(await invoke<Message[]>("p1_messages", { conversationId: conversation.id }));
       await refreshConversations();
+      if (document.hidden || !document.hasFocus()) {
+        notify("success", t("notify.generationCompleteTitle"), conversation.model);
+      }
     } catch (reason) {
       setError(String(reason));
+      notify("error", t("notify.chatErrorTitle"), String(reason));
       try { setMessages(await invoke<Message[]>("p1_messages", { conversationId: conversation.id })); } catch { /* shown above */ }
     } finally { setStreaming(false); setStreamingText(""); }
   }
@@ -642,28 +729,77 @@ function App() {
     setBusyAction("task-create"); setError(null);
     try {
       await invoke<AgentTask>("p2_create_task", { input: { goal: taskGoal, mode: newMode, providerId: providerId } });
-      setTasks(await invoke<AgentTask[]>("p2_list_tasks")); setTaskGoal(""); setNotice(t("msg.taskCreated"));
+      applyTasks(await invoke<AgentTask[]>("p2_list_tasks")); setTaskGoal(""); setNotice(t("msg.taskCreated"));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
 
   async function confirmTask(id: number, approve: boolean) {
     setBusyAction(`task-${id}`); setError(null);
-    try { await invoke("p2_confirm_task", { id, approve }); setTasks(await invoke<AgentTask[]>("p2_list_tasks")); }
+    try { await invoke("p2_confirm_task", { id, approve }); applyTasks(await invoke<AgentTask[]>("p2_list_tasks")); }
     catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
 
   async function cancelTask(id: number) {
-    try { await invoke("p2_cancel_task", { id }); setTasks(await invoke<AgentTask[]>("p2_list_tasks")); }
+    try { await invoke("p2_cancel_task", { id }); applyTasks(await invoke<AgentTask[]>("p2_list_tasks")); }
     catch (reason) { setError(String(reason)); }
   }
 
   async function resumeTask(id: number) {
     setBusyAction(`task-${id}`); setError(null);
-    try { await invoke("p2_resume_task", { id }); setTasks(await invoke<AgentTask[]>("p2_list_tasks")); }
+    try { await invoke("p2_resume_task", { id }); applyTasks(await invoke<AgentTask[]>("p2_list_tasks")); }
     catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
+  }
+
+  async function refreshEngineState(withChecks = false, reportError = false) {
+    try {
+      const [engineList, capability, runtime, checks] = await Promise.all([
+        invoke<EngineStatus[]>("p4_engines"),
+        invoke<ComfyCapability>("p5_comfy_capability"),
+        invoke<EngineRuntimeStatus>("p4_comfy_engine_status"),
+        withChecks ? invoke<EngineCheck[]>("p4_engine_checks") : Promise.resolve(null),
+      ]);
+      setEngines(engineList);
+      setComfyCapability(capability);
+      setComfyRuntime(runtime);
+      if (checks) setEngineChecks(checks);
+    } catch (reason) {
+      if (reportError) setError(String(reason));
+    }
+  }
+
+  async function startComfyEngine() {
+    setBusyAction("comfy-engine-start"); setError(null);
+    try {
+      setComfyRuntime(await invoke<EngineRuntimeStatus>("p4_comfy_engine_start"));
+      await refreshEngineState();
+    } catch (reason) {
+      setError(String(reason));
+      notify("error", t("notify.engineStartFailedTitle"), String(reason));
+      await refreshEngineState();
+    } finally { setBusyAction(null); }
+  }
+
+  async function stopComfyEngine() {
+    setBusyAction("comfy-engine-stop"); setError(null);
+    try {
+      setComfyRuntime(await invoke<EngineRuntimeStatus>("p4_comfy_engine_stop"));
+      await refreshEngineState();
+    } catch (reason) { setError(String(reason)); }
+    finally { setBusyAction(null); }
+  }
+
+  async function checkComfyEngine() {
+    setBusyAction("comfy-engine-check"); setError(null);
+    try {
+      setComfyRuntime(await invoke<EngineRuntimeStatus>("p4_comfy_engine_check"));
+      setNotice(t("msg.comfyHealthy"));
+    } catch (reason) {
+      setError(String(reason));
+      await refreshEngineState();
+    } finally { setBusyAction(null); }
   }
 
   async function loadHardware() {
@@ -674,7 +810,7 @@ function App() {
       setHardwareAdvice(setup.advice);
       setSelectedHardwareProfile(setup.selected_profile);
       setHardwareProfileChoice(setup.selected_profile ?? "auto");
-      setEngines(await invoke<EngineStatus[]>("p4_engines"));
+      await refreshEngineState(true);
     }
     catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
@@ -830,6 +966,7 @@ function App() {
       await activateOllamaProvider(result.model);
       setSelectedLocalModel(result.model);
       setNotice(t("msg.modelReady", { model: entry.display_name }));
+      notify("success", t("notify.modelReadyTitle"), entry.display_name);
     } catch (reason) {
       const message = String(reason);
       if (message.toLowerCase().includes("model pull cancelled")) {
@@ -837,6 +974,7 @@ function App() {
         try { await refreshModelCatalog(entry.id); } catch { /* the cancellation itself succeeded */ }
       } else {
         setError(t("models.pullFailed", { reason: message }));
+        notify("error", t("notify.modelPullFailedTitle"), message);
       }
     } finally {
       setModelBusy(null);
@@ -951,10 +1089,12 @@ function App() {
     setComponentNotes((notes) => ({ ...notes, [comp.id]: "" }));
     try {
       const result = await invoke<ComponentInstallResult>("p5_component_install", { component: comp.id, variant });
-      setEngines(await invoke<EngineStatus[]>("p4_engines"));
+      await refreshEngineState(comp.id === "comfyui");
       setComponentNotes((notes) => ({ ...notes, [comp.id]: result.already_installed ? t("msg.alreadyInstalled") : t("msg.done", { path: result.executable ?? result.path }) }));
+      if (!result.already_installed) notify("success", t("notify.installCompleteTitle"), comp.name);
     } catch (reason) {
       setComponentNotes((notes) => ({ ...notes, [comp.id]: t("msg.installFailed", { reason: String(reason) }) }));
+      notify("error", t("notify.installFailedTitle"), String(reason));
     } finally {
       setComponentBusy(null); setInstallProgress(null);
     }
@@ -1012,16 +1152,18 @@ function App() {
         <div className="sidebar-footer">
           <button className="sidebar-foot-btn support" onClick={() => setOverlay("support")}><Icon name="support" size={17} />{t("nav.support")}</button>
           <button className="sidebar-foot-btn" onClick={() => setOverlay("about")}><Icon name="info" size={17} />{t("nav.about")}</button>
-          <label className="switch-row">
+          <label className="switch-row advanced-switch">
             <input
               type="checkbox"
+              aria-label={t("nav.advanced")}
               checked={advanced}
               onChange={(event) => {
                 setAdvanced(event.target.checked);
                 if (!event.target.checked && !["chat", "providers", "settings"].includes(view)) setView("chat");
               }}
             />
-            {t("nav.advanced")}
+            <span className="slider-track" aria-hidden="true"><span className="slider-thumb" /></span>
+            <span>{t("nav.advanced")}</span>
           </label>
         </div>
       </aside>
@@ -1042,9 +1184,13 @@ function App() {
           <div className="page-scroll welcome">
             <div className="welcome-language">
               <label htmlFor="install-language"><Icon name="language" size={16} />{t("language.installLabel")}</label>
-              <select id="install-language" aria-label={t("language.choose")} value={locale} onChange={(event) => setLocale(event.target.value as typeof locale)}>
-                {LANGUAGES.map((item) => <option key={item.code} value={item.code}>{item.nativeName}</option>)}
-              </select>
+              <Select
+                id="install-language"
+                ariaLabel={t("language.choose")}
+                value={locale}
+                options={LANGUAGES.map((item) => ({ value: item.code, label: item.nativeName }))}
+                onChange={(value) => setLocale(value as typeof locale)}
+              />
             </div>
             <div className="welcome-hero">
               <div className="logo-hero"><img src={uawLogo} alt="UAW" /></div>
@@ -1104,9 +1250,16 @@ function App() {
                 <button className={newMode === "local" ? "active" : ""} onClick={() => switchMode("local")}>Local</button>
                 <button className={newMode === "cloud" ? "active" : ""} onClick={() => switchMode("cloud")}>Cloud</button>
               </div>
-              <select value={providerId ?? ""} onChange={(event) => setProviderId(Number(event.target.value) || null)}>
-                {modeProviders.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.default_model}</option>)}
-              </select>
+              <Select
+                value={providerId === null ? "" : String(providerId)}
+                options={[
+                  { value: "", label: t("chat.autoProvider") },
+                  ...modeProviders.map((item) => ({ value: String(item.id), label: `${item.name} · ${item.default_model}` })),
+                ]}
+                onChange={(value) => setProviderId(Number(value) || null)}
+                ariaLabel={t("chat.provider")}
+                className="provider-select"
+              />
               {active ? <span className="model-chip">{t("chat.model")} <strong>{active.model}</strong></span> : null}
             </div>
 
@@ -1182,8 +1335,8 @@ function App() {
               <div className="section-heading"><div><h2>{providerForm.id ? t("providers.editTitle") : t("providers.newTitle")}</h2><p>{t("providers.formSubtitle")}</p></div></div>
               <div className="settings-grid">
                 <label>{t("providers.name")}<input required value={providerForm.name} onChange={(e) => setProviderForm({ ...providerForm, name: e.target.value })} /></label>
-                <label>{t("providers.mode")}<select value={providerForm.mode} onChange={(e) => { const mode = e.target.value as Mode; setProviderForm({ ...providerForm, mode, kind: mode === "local" ? "ollama" : "openai_compatible", base_url: mode === "local" ? "http://127.0.0.1:11434" : "https://api.openai.com/v1" }); }}><option value="local">Local</option><option value="cloud">Cloud</option></select></label>
-                <label>{t("providers.type")}<select value={providerForm.kind} onChange={(e) => setProviderForm({ ...providerForm, kind: e.target.value as ProviderKind })}><option value="ollama">Ollama</option><option value="openai_compatible">OpenAI-compatible</option></select></label>
+                <label>{t("providers.mode")}<Select value={providerForm.mode} options={[{ value: "local", label: "Local" }, { value: "cloud", label: "Cloud" }]} onChange={(value) => { const mode = value as Mode; setProviderForm({ ...providerForm, mode, kind: mode === "local" ? "ollama" : "openai_compatible", base_url: mode === "local" ? "http://127.0.0.1:11434" : "https://api.openai.com/v1" }); }} /></label>
+                <label>{t("providers.type")}<Select value={providerForm.kind} options={[{ value: "ollama", label: "Ollama" }, { value: "openai_compatible", label: "OpenAI-compatible" }]} onChange={(value) => setProviderForm({ ...providerForm, kind: value as ProviderKind })} /></label>
                 <label>{t("providers.baseUrl")}<input required value={providerForm.base_url} onChange={(e) => setProviderForm({ ...providerForm, base_url: e.target.value })} /></label>
                 <label>{t("providers.defaultModelField")}<input required value={providerForm.default_model} onChange={(e) => setProviderForm({ ...providerForm, default_model: e.target.value })} /></label>
                 <label>{t("providers.apiKey")} {providerForm.id ? t("providers.keyKeep") : ""}<input type="password" autoComplete="off" value={providerForm.api_key} onChange={(e) => setProviderForm({ ...providerForm, api_key: e.target.value })} /></label>
@@ -1199,9 +1352,28 @@ function App() {
             <div className="panel narrow language-panel">
               <div className="language-row">
                 <div><h2>{t("language.settingsTitle")}</h2><p>{t("language.settingsText")}</p></div>
-                <label className="language-control"><Icon name="language" size={17} /><select aria-label={t("language.label")} value={locale} onChange={(event) => setLocale(event.target.value as typeof locale)}>
-                  {LANGUAGES.map((item) => <option key={item.code} value={item.code}>{item.nativeName}</option>)}
-                </select></label>
+                <div className="language-control"><Icon name="language" size={17} /><Select ariaLabel={t("language.label")} value={locale} options={LANGUAGES.map((item) => ({ value: item.code, label: item.nativeName }))} onChange={(value) => setLocale(value as typeof locale)} /></div>
+              </div>
+            </div>
+            <div className="panel narrow notification-panel">
+              <div>
+                <h2>{t("settings.notificationsTitle")}</h2>
+                <p>{t("settings.notificationsText")}</p>
+              </div>
+              <div className="notification-options">
+                <label className="switch-row setting-switch">
+                  <input type="checkbox" checked={notificationsEnabled} onChange={(event) => setNotificationsEnabled(event.target.checked)} />
+                  <span className="slider-track" aria-hidden="true"><span className="slider-thumb" /></span>
+                  <span>{t("settings.notificationsEnabled")}</span>
+                </label>
+                <label className="switch-row setting-switch">
+                  <input type="checkbox" checked={notificationSound} disabled={!notificationsEnabled} onChange={(event) => setNotificationSound(event.target.checked)} />
+                  <span className="slider-track" aria-hidden="true"><span className="slider-thumb" /></span>
+                  <span>{t("settings.notificationSound")}</span>
+                </label>
+                <button className="secondary" type="button" disabled={!notificationsEnabled} onClick={() => {
+                  notify("success", t("notify.testTitle"), t("notify.testText"));
+                }}>{t("settings.testNotification")}</button>
               </div>
             </div>
             <form className="panel narrow" onSubmit={(event) => { event.preventDefault(); void saveGenerationSettings(); }}>
@@ -1225,7 +1397,7 @@ function App() {
             <form className="panel provider-form" onSubmit={(event) => { event.preventDefault(); void invokeTool(); }}>
               <h2>{t("tools.invokeTitle")}</h2>
               <div className="settings-grid">
-                <label>{t("tools.tool")}<select value={toolName} onChange={(event) => { setToolName(event.target.value); setPendingTool(null); setToolResult(""); }}>{tools.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}</select></label>
+                <label>{t("tools.tool")}<Select value={toolName} options={tools.map((item) => ({ value: item.name, label: item.name }))} onChange={(value) => { setToolName(value); setPendingTool(null); setToolResult(""); }} /></label>
                 <label>{t("tools.path")}<input value={toolPath} placeholder={t("tools.pathPlaceholder")} onChange={(event) => setToolPath(event.target.value)} /></label>
                 <label className="full">{t("tools.content")}<textarea rows={7} value={toolContent} onChange={(event) => setToolContent(event.target.value)} /></label>
               </div>
@@ -1273,7 +1445,7 @@ function App() {
               <p className="muted">{t("setup.componentsText")}</p>
               <div className="component-grid">
                 {componentCatalog.map((comp) => {
-                  const installed = engines.find((engine) => engine.id === comp.id)?.available ?? false;
+                  const installed = engines.find((engine) => engine.id === comp.id)?.installed ?? false;
                   const busy = componentBusy === comp.id;
                   const variant = componentChoice[comp.id] ?? recommendedVariant(comp);
                   const shown = comp.variants.find((item) => item.id === variant) ?? comp.variants[0];
@@ -1285,9 +1457,7 @@ function App() {
                       <p className="muted small">{comp.note}</p>
                       {comp.variants.length > 1 ? (
                         <label>{t("setup.variant")}
-                          <select value={variant} onChange={(event) => setComponentChoice((choices) => ({ ...choices, [comp.id]: event.target.value }))} disabled={busy}>
-                            {comp.variants.map((item) => <option key={item.id} value={item.id}>{item.label} · {formatSize(item.size_bytes)}</option>)}
-                          </select>
+                          <Select value={variant} options={comp.variants.map((item) => ({ value: item.id, label: `${item.label} · ${formatSize(item.size_bytes)}` }))} onChange={(value) => setComponentChoice((choices) => ({ ...choices, [comp.id]: value }))} disabled={busy} />
                         </label>
                       ) : <p className="muted small">{t("setup.downloadSize", { size: formatSize(shown.size_bytes) })}</p>}
                       <button className={installed ? "secondary" : "primary"} onClick={() => void installComponent(comp)} disabled={busy || installed}>
@@ -1377,25 +1547,67 @@ function App() {
                 {hardwareAdvice.reasons.map((reason) => <p className="muted" key={reason}>{reason}</p>)}
                 <div className="settings-grid">
                   <label>{t("hw.selectedProfile")}
-                    <select value={hardwareProfileChoice} onChange={(event) => setHardwareProfileChoice(event.target.value as HardwareProfile | "auto")}>
-                      <option value="auto">{t("hw.autoOption")} · {hardwareAdvice.recommended_profile ? hardwareProfileLabel[hardwareAdvice.recommended_profile] : t("hw.noRecommendation")}</option>
-                      <option value="lite">{hardwareProfileLabel.lite}</option>
-                      <option value="balanced">{hardwareProfileLabel.balanced}</option>
-                      <option value="performance">{hardwareProfileLabel.performance}</option>
-                      <option value="advanced">{hardwareProfileLabel.advanced}</option>
-                    </select>
+                    <Select
+                      value={hardwareProfileChoice}
+                      onChange={(value) => setHardwareProfileChoice(value as HardwareProfile | "auto")}
+                      options={[
+                        { value: "auto", label: `${t("hw.autoOption")} · ${hardwareAdvice.recommended_profile ? hardwareProfileLabel[hardwareAdvice.recommended_profile] : t("hw.noRecommendation")}` },
+                        { value: "lite", label: hardwareProfileLabel.lite },
+                        { value: "balanced", label: hardwareProfileLabel.balanced },
+                        { value: "performance", label: hardwareProfileLabel.performance },
+                        { value: "advanced", label: hardwareProfileLabel.advanced },
+                      ]}
+                    />
                   </label>
                 </div>
                 <p className="muted">{t("hw.savedChoice", { profile: selectedHardwareProfile ? hardwareProfileLabel[selectedHardwareProfile] : t("hw.autoChoice") })}. {t("hw.saveProfileText")}</p>
                 <button className="primary" onClick={() => void saveHardwareProfile()} disabled={busyAction === "hardware-profile"}>{t("hw.saveProfile")}</button>
               </div>
             ) : null}
-            <div className="provider-grid">{engines.map((engine) => <article className="card" key={engine.id}><div className="card-top"><strong>{engine.id}</strong><span className={`badge ${engine.available ? "local" : "cloud"}`}>{engine.available ? t("engines.available") : t("engines.notFound")}</span></div><p>{engine.capability}</p><p>{engine.detail}</p>{engine.executable ? <code>{engine.executable}</code> : null}</article>)}</div>
+            <div className="provider-grid">
+              {engines.map((engine) => {
+                const check = engineChecks.find((item) => item.id === engine.id);
+                return (
+                  <article className="card engine-card" key={engine.id}>
+                    <div className="card-top"><strong>{engine.id}</strong><span className={`badge ${engine.available ? "local" : "cloud"}`}>{engine.installed ? t("engines.installed") : engine.available ? t("engines.available") : t("engines.notFound")}</span></div>
+                    <p className="muted small">{engine.capability}</p>
+                    <p>{engine.detail}</p>
+                    {check?.version ? <p className="engine-version">{check.version}</p> : null}
+                    {check ? <p className="muted small">{check.detail}</p> : null}
+                    {engine.executable ? <code>{engine.executable}</code> : null}
+                  </article>
+                );
+              })}
+            </div>
             <div className="panel"><h2>{t("engines.mediaTitle")}</h2>{mediaCapability ? <p>{mediaCapability.available ? t("engines.mediaAvailable", { engine: mediaCapability.version ?? mediaCapability.executable ?? "" }) : t("engines.mediaMissing")}</p> : null}
               <div className="settings-grid"><label>{t("setup.sourceMedia")}<input value={mediaSource} onChange={(event) => setMediaSource(event.target.value)} /></label><label>{t("setup.resultMedia")}<input value={mediaDestination} onChange={(event) => setMediaDestination(event.target.value)} /></label></div><button className="primary" onClick={() => void convertMedia()} disabled={busyAction === "media-convert" || !mediaCapability?.available}>{t("engines.convertFFmpeg")}</button>
               {mediaResult ? <pre className="result-view">{mediaResult}</pre> : null}
             </div>
-            <div className="panel"><h2>{t("engines.comfyTitle")}</h2><p>{comfyCapability?.available ? t("engines.comfyAvailable", { endpoint: comfyCapability.endpoint ?? "" }) : t("engines.comfyMissing")}</p>
+            <div className="panel comfy-panel">
+              <div className="section-heading">
+                <div>
+                  <h2>{t("engines.comfyTitle")}</h2>
+                  <p>{comfyCapability?.available ? t("engines.comfyAvailable", { endpoint: comfyCapability.endpoint ?? "" }) : comfyRuntime?.installed ? comfyRuntime.detail : t("engines.comfyMissing")}</p>
+                </div>
+                <span className={`status-pill ${comfyRuntime?.lifecycle === "running" ? "online" : ""}`}>{comfyRuntime ? engineLifecycleLabel(comfyRuntime.lifecycle) : t("common.noData")}</span>
+              </div>
+              {comfyRuntime ? (
+                <>
+                  <div className="engine-runtime-grid">
+                    <div><span>{t("engines.endpoint")}</span><code>{comfyRuntime.endpoint ?? "—"}</code></div>
+                    <div><span>{t("engines.process")}</span><strong>{comfyRuntime.pid ? `PID ${comfyRuntime.pid}` : "—"}</strong></div>
+                    <div><span>{t("engines.started")}</span><strong>{comfyRuntime.started_at_unix_ms ? new Date(comfyRuntime.started_at_unix_ms).toLocaleTimeString(localeTag) : "—"}</strong></div>
+                  </div>
+                  <p className="muted">{comfyRuntime.detail}</p>
+                  <div className="form-actions">
+                    {comfyRuntime.installed && !comfyRuntime.pid && !["starting", "running"].includes(comfyRuntime.lifecycle) ? <button className="primary" onClick={() => void startComfyEngine()} disabled={busyAction === "comfy-engine-start"}>{t("engines.start")}</button> : null}
+                    {comfyRuntime.pid ? <button className="secondary" onClick={() => void stopComfyEngine()} disabled={busyAction === "comfy-engine-stop"}>{t("engines.stop")}</button> : null}
+                    {comfyRuntime.endpoint ? <button onClick={() => void checkComfyEngine()} disabled={busyAction === "comfy-engine-check"}>{t("engines.check")}</button> : null}
+                    <button onClick={() => void refreshEngineState(true, true)} disabled={busyAction === "hardware"}>{t("setup.refresh")}</button>
+                  </div>
+                  {comfyRuntime.log_tail.length ? <details className="engine-log"><summary>{t("engines.log")}</summary><pre className="result-view">{comfyRuntime.log_tail.join("\n")}</pre></details> : null}
+                </>
+              ) : null}
               <label className="full">{t("engines.workflow")}<textarea rows={8} value={comfyWorkflow} onChange={(event) => setComfyWorkflow(event.target.value)} /></label>
               <div className="form-actions"><button className="primary" onClick={() => void submitComfy()} disabled={busyAction === "comfy-submit" || !comfyCapability?.available}>{t("engines.submitWorkflow")}</button><button onClick={() => void comfyHistory()} disabled={!comfyPromptId || busyAction === "comfy-history"}>{t("engines.checkHistory")}</button><button onClick={() => void collectComfyOutputs()} disabled={!comfyPromptId || busyAction === "comfy-collect"}>{t("engines.saveImages")}</button></div>
               {comfyResult ? <pre className="result-view">{comfyResult}</pre> : null}
@@ -1444,6 +1656,16 @@ function App() {
           </div>
         </div>
       ) : null}
+
+      <div className="toast-stack" aria-live="polite" aria-atomic="false">
+        {toasts.map((toast) => (
+          <div key={toast.id} className={`toast ${toast.tone}`} role="status">
+            <span className="toast-mark" aria-hidden="true">{toast.tone === "success" ? "✓" : toast.tone === "error" ? "!" : toast.tone === "update" ? "↑" : "•"}</span>
+            <div><strong>{toast.title}</strong>{toast.message ? <p>{toast.message}</p> : null}</div>
+            <button className="toast-close" aria-label={t("common.close")} onClick={() => dismissToast(toast.id)}>×</button>
+          </div>
+        ))}
+      </div>
     </div>
     </>
   );

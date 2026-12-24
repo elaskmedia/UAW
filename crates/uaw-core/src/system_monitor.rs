@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ollama_setup::is_listening;
+use crate::p1::GenerationRateSample;
 
 /// A lightweight snapshot intended for periodic UI polling. CPU usage is a
 /// delta between two calls, so the first sample after startup has no value yet.
@@ -18,12 +19,36 @@ pub struct SystemLoadSample {
     pub logical_cores: u32,
     pub uptime_seconds: u64,
     pub ollama_running: bool,
+    pub ollama_endpoint: String,
+    pub ollama_status: String,
+    pub comfy_endpoint: Option<String>,
+    pub comfy_status: String,
+    pub comfy_pid: Option<u32>,
     pub active_generations: usize,
+    pub tokens_per_second: Option<f64>,
+    pub last_generation: Option<GenerationRateSample>,
 }
 
-pub fn sample_system_load(storage_root: &Path, active_generations: usize) -> SystemLoadSample {
+#[derive(Debug, Clone, Default)]
+pub struct ServerMonitorInput {
+    pub comfy_endpoint: Option<String>,
+    pub comfy_status: String,
+    pub comfy_pid: Option<u32>,
+    pub last_generation: Option<GenerationRateSample>,
+}
+
+pub fn sample_system_load(
+    storage_root: &Path,
+    active_generations: usize,
+    servers: ServerMonitorInput,
+) -> SystemLoadSample {
     let (ram_total_bytes, ram_used_bytes, ram_available_bytes) = ram_snapshot();
     let (storage_total_bytes, storage_free_bytes) = storage_snapshot(storage_root);
+    let ollama_running = is_listening();
+    let tokens_per_second = servers
+        .last_generation
+        .as_ref()
+        .map(|sample| sample.tokens_per_second);
     SystemLoadSample {
         sampled_at_unix_ms: now_ms(),
         cpu_percent: cpu_snapshot(),
@@ -36,8 +61,19 @@ pub fn sample_system_load(storage_root: &Path, active_generations: usize) -> Sys
             .map(|value| value.get() as u32)
             .unwrap_or(1),
         uptime_seconds: uptime_seconds(),
-        ollama_running: is_listening(),
+        ollama_running,
+        ollama_endpoint: format!(
+            "http://{}:{}",
+            crate::ollama_setup::OLLAMA_HOST,
+            crate::ollama_setup::OLLAMA_PORT
+        ),
+        ollama_status: if ollama_running { "online" } else { "offline" }.to_owned(),
+        comfy_endpoint: servers.comfy_endpoint,
+        comfy_status: servers.comfy_status,
+        comfy_pid: servers.comfy_pid,
         active_generations,
+        tokens_per_second,
+        last_generation: servers.last_generation,
     }
 }
 
@@ -186,11 +222,11 @@ mod tests {
     #[test]
     fn sample_reports_basic_runtime_information() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let first = sample_system_load(dir.path(), 2);
+        let first = sample_system_load(dir.path(), 2, ServerMonitorInput::default());
         assert!(first.logical_cores >= 1);
         assert_eq!(first.active_generations, 2);
         assert!(first.sampled_at_unix_ms > 0);
-        let second = sample_system_load(dir.path(), 0);
+        let second = sample_system_load(dir.path(), 0, ServerMonitorInput::default());
         assert_eq!(second.active_generations, 0);
         #[cfg(windows)]
         {

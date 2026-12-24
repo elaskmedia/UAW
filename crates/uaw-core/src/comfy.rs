@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::RwLock;
 use std::time::Duration;
 
 const MAX_COMFY_OUTPUTS: usize = 32;
@@ -30,7 +31,8 @@ pub struct ComfyOutputCollection {
 }
 
 pub struct ComfyService {
-    endpoint: Option<Url>,
+    endpoint: RwLock<Option<Url>>,
+    default_endpoint: Option<Url>,
     client: Client,
     storage: Option<StorageRoot>,
 }
@@ -62,14 +64,38 @@ impl ComfyService {
             .build()
             .map_err(|error| error.to_string())?;
         Ok(Self {
-            endpoint,
+            default_endpoint: endpoint.clone(),
+            endpoint: RwLock::new(endpoint),
             client,
             storage,
         })
     }
 
     pub fn capability(&self) -> Value {
-        json!({"available": self.endpoint.is_some(), "endpoint": self.endpoint.as_ref().map(Url::as_str), "scope": "loopback only"})
+        let endpoint = self
+            .endpoint
+            .read()
+            .ok()
+            .and_then(|value| value.as_ref().map(|url| url.as_str().to_owned()));
+        json!({"available": endpoint.is_some(), "endpoint": endpoint, "scope": "loopback only"})
+    }
+
+    /// Switches the adapter to the loopback endpoint of a server started by
+    /// UAW. Passing `None` restores the endpoint supplied at application start.
+    pub fn set_managed_endpoint(&self, endpoint: Option<&str>) -> Result<(), String> {
+        let validated = endpoint.map(validate_endpoint).transpose()?;
+        let mut current = self
+            .endpoint
+            .write()
+            .map_err(|_| "ComfyUI endpoint lock poisoned".to_owned())?;
+        *current = validated;
+        Ok(())
+    }
+
+    pub fn reset_managed_endpoint(&self) {
+        if let Ok(mut current) = self.endpoint.write() {
+            *current = self.default_endpoint.clone();
+        }
     }
 
     pub fn system_stats(&self) -> Result<Value, String> {
@@ -304,9 +330,14 @@ impl ComfyService {
     }
 
     fn url(&self, suffix: &str) -> Result<Url, String> {
-        let endpoint = self.endpoint.as_ref().ok_or_else(|| {
-            "ComfyUI не настроен. Задайте COMFYUI_URL с loopback-адресом.".to_owned()
-        })?;
+        let endpoint = self
+            .endpoint
+            .read()
+            .map_err(|_| "ComfyUI endpoint lock poisoned".to_owned())?
+            .clone()
+            .ok_or_else(|| {
+                "ComfyUI не настроен. Задайте COMFYUI_URL с loopback-адресом.".to_owned()
+            })?;
         let mut base = endpoint.as_str().trim_end_matches('/').to_owned();
         base.push('/');
         base.push_str(suffix);
