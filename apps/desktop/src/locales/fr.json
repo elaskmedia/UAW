@@ -165,7 +165,7 @@
   "setup.subtitle": "Le diagnostic affiche les programmes réellement disponibles. Les moteurs manquants peuvent être installés ci-dessous depuis le catalogue : UAW téléchargera l’archive officielle, vérifiera son SHA-256 et la décompressera sans droits d’administrateur.",
   "setup.refresh": "Mettre à jour le diagnostic",
   "setup.componentsTitle": "Composants",
-  "setup.componentsText": "Les versions, liens et sommes de contrôle sont fixés dans le catalogue UAW. Après le téléchargement, le fichier est vérifié par SHA-256 ; en cas d’écart, l’installation est annulée. Tout est installé dans le dossier de données UAW.",
+  "setup.componentsText": "Le catalogue fixe chaque version, lien et empreinte. Les téléchargements interrompus reprennent, les archives sont vérifiées par SHA-256 et une mise à jour échouée restaure la version fonctionnelle. Tout est installé dans les données UAW.",
   "setup.variant": "Variante",
   "setup.downloadSize": "Taille du téléchargement : {size}",
   "setup.installWithSize": "Installer · {size}",
@@ -550,5 +550,10 @@
   "backup.errorInvalidFile": "Ce fichier n’est pas une sauvegarde UAW valide ou il est endommagé.",
   "backup.errorUnsupported": "Cette version de sauvegarde chiffrée n’est pas encore prise en charge.",
   "backup.errorDestination": "Impossible d’enregistrer le fichier dans le dossier choisi. Choisissez un autre emplacement.",
-  "backup.note": "Les sauvegardes restent sur cet ordinateur. L’export avec mot de passe chiffre tout le fichier et UAW ne conserve jamais le mot de passe."
+  "backup.note": "Les sauvegardes restent sur cet ordinateur. L’export avec mot de passe chiffre tout le fichier et UAW ne conserve jamais le mot de passe.",
+  "setup.damaged": "Réparation requise",
+  "setup.repair": "Réparer",
+  "setup.update": "Mettre à jour",
+  "setup.rollback": "Restaurer la version précédente",
+  "setup.reinstall": "Réinstaller"
 }

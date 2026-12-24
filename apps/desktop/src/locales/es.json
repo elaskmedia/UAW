@@ -165,7 +165,7 @@
   "setup.subtitle": "El diagnóstico muestra los programas realmente disponibles. Los motores ausentes se pueden instalar abajo desde el catálogo: UAW descargará el archivo oficial, comprobará su SHA-256 y lo descomprimirá sin permisos de administrador.",
   "setup.refresh": "Actualizar diagnóstico",
   "setup.componentsTitle": "Componentes",
-  "setup.componentsText": "Las versiones, los enlaces y las sumas de comprobación están fijados en el catálogo de UAW. Tras la descarga, el archivo se verifica con SHA-256; si no coincide, se cancela la instalación. Todo se instala en la carpeta de datos de UAW.",
+  "setup.componentsText": "El catálogo fija cada versión, enlace y suma de comprobación. Las descargas interrumpidas se reanudan, los archivos se verifican con SHA-256 y una actualización fallida restaura la versión funcional. Todo se instala dentro de los datos de UAW.",
   "setup.variant": "Variante",
   "setup.downloadSize": "Tamaño de descarga: {size}",
   "setup.installWithSize": "Instalar · {size}",
@@ -550,5 +550,10 @@
   "backup.errorInvalidFile": "No es una copia válida de UAW o el archivo está dañado.",
   "backup.errorUnsupported": "Esta versión de copia cifrada aún no es compatible.",
   "backup.errorDestination": "No se pudo guardar el archivo en la carpeta elegida. Elige otra ubicación.",
-  "backup.note": "Las copias se guardan localmente. La exportación con contraseña cifra todo el archivo y UAW nunca guarda la contraseña."
+  "backup.note": "Las copias se guardan localmente. La exportación con contraseña cifra todo el archivo y UAW nunca guarda la contraseña.",
+  "setup.damaged": "Requiere reparación",
+  "setup.repair": "Reparar",
+  "setup.update": "Actualizar",
+  "setup.rollback": "Restaurar versión anterior",
+  "setup.reinstall": "Reinstalar"
 }

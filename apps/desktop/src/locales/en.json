@@ -165,7 +165,7 @@
   "setup.subtitle": "Diagnostics shows actually available programs. Missing engines can be installed from the directory below: UAW will download the official archive, verify SHA-256 and unpack it without administrator rights.",
   "setup.refresh": "Update diagnostics",
   "setup.componentsTitle": "Components",
-  "setup.componentsText": "Versions, links, and checksums are pinned in the UAW catalog. After download, the file is verified using SHA-256; if it does not match, installation is cancelled. Everything is installed in the UAW data folder.",
+  "setup.componentsText": "The catalog pins every version, link, and checksum. Interrupted downloads resume automatically, archives are verified with SHA-256, and a failed update restores the working version. Everything is installed inside UAW data.",
   "setup.variant": "Variant",
   "setup.downloadSize": "Download size: {size}",
   "setup.installWithSize": "Install · {size}",
@@ -550,5 +550,10 @@
   "backup.errorInvalidFile": "This is not a valid UAW backup or the file is damaged.",
   "backup.errorUnsupported": "This encrypted backup version is not supported yet.",
   "backup.errorDestination": "Could not save the file to the selected folder. Choose another location.",
-  "backup.note": "Backups are stored locally. Password-protected export encrypts the whole file, and UAW never stores the password."
+  "backup.note": "Backups are stored locally. Password-protected export encrypts the whole file, and UAW never stores the password.",
+  "setup.damaged": "Needs repair",
+  "setup.repair": "Repair",
+  "setup.update": "Update",
+  "setup.rollback": "Restore previous version",
+  "setup.reinstall": "Reinstall"
 }

@@ -4,7 +4,9 @@
 //! официального сайта, проверяется по подписи Authenticode и запускается
 //! в тихом режиме. При любой ошибке проверки установка не выполняется.
 
-use serde::Serialize;
+use reqwest::header::{CONTENT_RANGE, ETAG, IF_RANGE, LAST_MODIFIED, RANGE};
+use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -23,48 +25,246 @@ pub struct InstallProgress {
     pub message: String,
 }
 
-pub(crate) fn download_file<F: FnMut(u64, Option<u64>)>(
+#[derive(Debug, Serialize, Deserialize)]
+struct DownloadResumeState {
+    url: String,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+fn resume_state_path(target: &Path) -> std::path::PathBuf {
+    let mut name: OsString = target.as_os_str().to_owned();
+    name.push(".resume.json");
+    std::path::PathBuf::from(name)
+}
+
+fn read_resume_state(target: &Path) -> Option<DownloadResumeState> {
+    let bytes = fs::read(resume_state_path(target)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn write_resume_state(target: &Path, state: &DownloadResumeState) -> Result<(), String> {
+    let path = resume_state_path(target);
+    let temporary = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec(state).map_err(|error| error.to_string())?;
+    fs::write(&temporary, bytes).map_err(|error| format!("cannot save download state: {error}"))?;
+    if path.exists() {
+        fs::remove_file(&path)
+            .map_err(|error| format!("cannot replace download state: {error}"))?;
+    }
+    fs::rename(&temporary, &path)
+        .map_err(|error| format!("cannot finalize download state: {error}"))
+}
+
+pub(crate) fn remove_download_files(target: &Path) {
+    let _ = fs::remove_file(target);
+    let _ = fs::remove_file(resume_state_path(target));
+}
+
+fn validate_content_range(value: &str, expected_start: u64) -> Result<Option<u64>, String> {
+    let rest = value
+        .strip_prefix("bytes ")
+        .ok_or_else(|| "server returned an invalid Content-Range unit".to_owned())?;
+    let (range, total) = rest
+        .split_once('/')
+        .ok_or_else(|| "server returned an incomplete Content-Range".to_owned())?;
+    let (start, end) = range
+        .split_once('-')
+        .ok_or_else(|| "server returned an invalid Content-Range".to_owned())?;
+    let start: u64 = start
+        .parse()
+        .map_err(|_| "server returned an invalid Content-Range start".to_owned())?;
+    let end: u64 = end
+        .parse()
+        .map_err(|_| "server returned an invalid Content-Range end".to_owned())?;
+    if start != expected_start || end < start {
+        return Err("server resumed the download from an unexpected position".to_owned());
+    }
+    if total == "*" {
+        Ok(None)
+    } else {
+        total
+            .parse()
+            .map(Some)
+            .map_err(|_| "server returned an invalid Content-Range total".to_owned())
+    }
+}
+
+/// Скачивает файл с продолжением через HTTP Range. Незавершённая часть и
+/// ETag/Last-Modified сохраняются рядом с файлом. Если сервер не поддерживает
+/// диапазон или ресурс изменился, файл безопасно скачивается заново.
+pub(crate) fn download_file_resumable<F: FnMut(u64, Option<u64>)>(
     url: &str,
     target: &Path,
+    expected_size: Option<u64>,
     mut on_progress: F,
 ) -> Result<u64, String> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot create download directory: {error}"))?;
+    }
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(1800))
+        .timeout(Duration::from_secs(6 * 60 * 60))
         .redirect(reqwest::redirect::Policy::limited(10))
         .user_agent("UAW/0.1")
         .build()
         .map_err(|error| format!("HTTP client error: {error}"))?;
-    let mut response = client
-        .get(url)
-        .send()
-        .map_err(|error| format!("download request failed: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "download failed with HTTP status {}",
-            response.status()
-        ));
-    }
-    let total = response.content_length();
-    let mut file =
-        File::create(target).map_err(|error| format!("cannot create download file: {error}"))?;
-    let mut buffer = [0u8; 65_536];
-    let mut downloaded = 0u64;
-    loop {
-        let read = response
-            .read(&mut buffer)
-            .map_err(|error| format!("download read failed: {error}"))?;
-        if read == 0 {
-            break;
+
+    for attempt in 0..2 {
+        let existing_state = read_resume_state(target).filter(|state| state.url == url);
+        let existing_len = fs::metadata(target).map(|value| value.len()).unwrap_or(0);
+        if existing_len > 0 && existing_state.is_none() {
+            remove_download_files(target);
         }
-        file.write_all(&buffer[..read])
-            .map_err(|error| format!("download write failed: {error}"))?;
-        downloaded += read as u64;
+        let mut offset = if existing_state.is_some() {
+            fs::metadata(target).map(|value| value.len()).unwrap_or(0)
+        } else {
+            0
+        };
+        if expected_size.is_some_and(|size| offset > size) {
+            remove_download_files(target);
+            offset = 0;
+        }
+        if expected_size == Some(offset) {
+            on_progress(offset, expected_size);
+            return Ok(offset);
+        }
+
+        let mut request = client.get(url);
+        if offset > 0 {
+            request = request.header(RANGE, format!("bytes={offset}-"));
+            if let Some(state) = &existing_state {
+                if let Some(etag) = &state.etag {
+                    request = request.header(IF_RANGE, etag);
+                } else if let Some(modified) = &state.last_modified {
+                    request = request.header(IF_RANGE, modified);
+                }
+            }
+        }
+        let mut response = match request.send() {
+            Ok(response) => response,
+            Err(error) => return Err(format!("download request failed: {error}")),
+        };
+        if response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && offset > 0 {
+            remove_download_files(target);
+            if attempt == 0 {
+                continue;
+            }
+            return Err("server rejected the saved download range".to_owned());
+        }
+        if !response.status().is_success() {
+            return Err(format!(
+                "download failed with HTTP status {}",
+                response.status()
+            ));
+        }
+
+        let status = response.status();
+        let mut truncate = false;
+        let mut total = expected_size;
+        if status == reqwest::StatusCode::PARTIAL_CONTENT {
+            let Some(value) = response
+                .headers()
+                .get(CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+            else {
+                remove_download_files(target);
+                if attempt == 0 {
+                    continue;
+                }
+                return Err("server omitted Content-Range for a partial response".to_owned());
+            };
+            match validate_content_range(value, offset) {
+                Ok(range_total) => {
+                    if total.is_none() {
+                        total = range_total;
+                    }
+                }
+                Err(_) if attempt == 0 => {
+                    remove_download_files(target);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        } else if offset > 0 {
+            // Сервер не поддержал Range или ресурс изменился: прежние байты
+            // нельзя смешивать с новой версией файла.
+            offset = 0;
+            truncate = true;
+        }
+        if total.is_none() {
+            total = response.content_length().map(|length| length + offset);
+        }
+        let etag = response
+            .headers()
+            .get(ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+            .or_else(|| existing_state.as_ref().and_then(|state| state.etag.clone()));
+        let last_modified = response
+            .headers()
+            .get(LAST_MODIFIED)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+            .or_else(|| {
+                existing_state
+                    .as_ref()
+                    .and_then(|state| state.last_modified.clone())
+            });
+        write_resume_state(
+            target,
+            &DownloadResumeState {
+                url: url.to_owned(),
+                etag,
+                last_modified,
+            },
+        )?;
+
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(!truncate)
+            .truncate(truncate)
+            .open(target)
+            .map_err(|error| format!("cannot open download file: {error}"))?;
+        let mut buffer = [0u8; 65_536];
+        let mut downloaded = offset;
         on_progress(downloaded, total);
+        loop {
+            let read = match response.read(&mut buffer) {
+                Ok(read) => read,
+                Err(error) => {
+                    let _ = file.flush();
+                    return Err(format!(
+                        "download interrupted at {downloaded} bytes: {error}"
+                    ));
+                }
+            };
+            if read == 0 {
+                break;
+            }
+            file.write_all(&buffer[..read])
+                .map_err(|error| format!("download write failed: {error}"))?;
+            downloaded += read as u64;
+            if expected_size.is_some_and(|size| downloaded > size) {
+                drop(file);
+                remove_download_files(target);
+                return Err("download exceeded the expected size".to_owned());
+            }
+            on_progress(downloaded, total);
+        }
+        file.flush()
+            .map_err(|error| format!("download flush failed: {error}"))?;
+        if expected_size.is_some_and(|size| downloaded != size) {
+            return Err(format!(
+                "download ended at {downloaded} bytes; expected {} bytes",
+                expected_size.unwrap_or_default()
+            ));
+        }
+        return Ok(downloaded);
     }
-    file.flush()
-        .map_err(|error| format!("download flush failed: {error}"))?;
-    Ok(downloaded)
+    Err("download could not be resumed and did not restart".to_owned())
 }
 
 fn verify_pe(path: &Path) -> Result<(), String> {
@@ -165,25 +365,26 @@ pub fn install_ollama<F: FnMut(InstallProgress)>(
     };
     progress("download", 0, None, "Скачивание установщика Ollama");
     let mut last_reported = 0u64;
-    let bytes = download_file(OLLAMA_DOWNLOAD_URL, &target, |downloaded, total| {
-        let finished = Some(downloaded) == total;
-        if finished || downloaded.saturating_sub(last_reported) >= 1024 * 1024 {
-            last_reported = downloaded;
-            progress(
-                "download",
-                downloaded,
-                total,
-                "Скачивание установщика Ollama",
-            );
-        }
-    })?;
+    let bytes =
+        download_file_resumable(OLLAMA_DOWNLOAD_URL, &target, None, |downloaded, total| {
+            let finished = Some(downloaded) == total;
+            if finished || downloaded.saturating_sub(last_reported) >= 1024 * 1024 {
+                last_reported = downloaded;
+                progress(
+                    "download",
+                    downloaded,
+                    total,
+                    "Скачивание установщика Ollama",
+                );
+            }
+        })?;
     if bytes < 1_000_000 {
-        let _ = fs::remove_file(&target);
+        remove_download_files(&target);
         return Err("downloaded installer is unexpectedly small".to_owned());
     }
     progress("verify", bytes, Some(bytes), "Проверка подписи установщика");
     if let Err(error) = verify_pe(&target).and_then(|()| verify_authenticode(&target)) {
-        let _ = fs::remove_file(&target);
+        remove_download_files(&target);
         return Err(error);
     }
     progress("install", bytes, Some(bytes), "Установка Ollama");
@@ -197,7 +398,7 @@ pub fn install_ollama<F: FnMut(InstallProgress)>(
             status.code()
         ));
     }
-    let _ = fs::remove_file(&target);
+    remove_download_files(&target);
     progress("done", bytes, Some(bytes), "Установка завершена");
     Ok(())
 }
@@ -205,6 +406,26 @@ pub fn install_ollama<F: FnMut(InstallProgress)>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn accept_request(listener: &TcpListener) -> (std::net::TcpStream, String) {
+        let (mut stream, _) = listener.accept().expect("accept test request");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("set read timeout");
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 2048];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut buffer).expect("read request");
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        (stream, String::from_utf8_lossy(&request).to_string())
+    }
 
     #[test]
     fn verify_pe_accepts_mz_and_rejects_other_files() {
@@ -218,5 +439,88 @@ mod tests {
         fs::write(&bad, b"<html>").expect("write bad");
         assert!(verify_pe(&bad).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resumable_download_keeps_partial_and_uses_range_after_interruption() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let address = listener.local_addr().expect("test address");
+        let server = thread::spawn(move || {
+            let (mut first, request) = accept_request(&listener);
+            assert!(request.starts_with("GET /fixture "));
+            first
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n\r\nabcd",
+                )
+                .expect("write truncated response");
+            drop(first);
+
+            let (mut second, request) = accept_request(&listener);
+            let lower = request.to_ascii_lowercase();
+            assert!(lower.contains("range: bytes=4-"), "{request}");
+            assert!(lower.contains("if-range: \"fixture-v1\""), "{request}");
+            second
+                .write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 4-9/10\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n\r\nefghij",
+                )
+                .expect("write resumed response");
+        });
+        let directory = tempfile::tempdir().expect("tempdir");
+        let target = directory.path().join("fixture.bin");
+        let url = format!("http://{address}/fixture");
+        let first = download_file_resumable(&url, &target, Some(10), |_, _| {});
+        assert!(first.is_err(), "truncated response must be reported");
+        assert_eq!(fs::read(&target).expect("partial file"), b"abcd");
+        assert!(read_resume_state(&target).is_some());
+
+        let mut last = 0;
+        let second = download_file_resumable(&url, &target, Some(10), |downloaded, _| {
+            last = downloaded;
+        })
+        .expect("resume download");
+        assert_eq!(second, 10);
+        assert_eq!(last, 10);
+        assert_eq!(fs::read(&target).expect("complete file"), b"abcdefghij");
+        server.join().expect("test server completed");
+    }
+
+    #[test]
+    fn resumable_download_restarts_when_server_ignores_range() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let address = listener.local_addr().expect("test address");
+        let server = thread::spawn(move || {
+            let (mut stream, request) = accept_request(&listener);
+            let lower = request.to_ascii_lowercase();
+            assert!(lower.contains("range: bytes=4-"), "{request}");
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nETag: \"fixture-v2\"\r\nConnection: close\r\n\r\n0123456789",
+                )
+                .expect("write full response");
+        });
+        let directory = tempfile::tempdir().expect("tempdir");
+        let target = directory.path().join("fixture.bin");
+        fs::write(&target, b"abcd").expect("write stale partial");
+        let url = format!("http://{address}/fixture");
+        write_resume_state(
+            &target,
+            &DownloadResumeState {
+                url: url.clone(),
+                etag: Some("\"fixture-v1\"".into()),
+                last_modified: None,
+            },
+        )
+        .expect("write resume state");
+        let bytes =
+            download_file_resumable(&url, &target, Some(10), |_, _| {}).expect("restart download");
+        assert_eq!(bytes, 10);
+        assert_eq!(fs::read(&target).expect("restarted file"), b"0123456789");
+        assert_eq!(
+            read_resume_state(&target)
+                .and_then(|state| state.etag)
+                .as_deref(),
+            Some("\"fixture-v2\"")
+        );
+        server.join().expect("test server completed");
     }
 }

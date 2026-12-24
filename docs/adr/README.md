@@ -27,3 +27,4 @@
 - [ADR-025](ADR-025-project-files-manager.md) — файловый менеджер папки projects поверх Tool Gateway и режимов разрешений.
 - [ADR-026](ADR-026-user-data-backup-and-restore.md) — проверяемые резервные копии без секретов, отложенное восстановление и автоматический откат.
 - [ADR-027](ADR-027-portable-encrypted-backups.md) — экспорт и импорт `.uawbackup` через системный проводник, Argon2id и AES-256-GCM, прогресс и отмена.
+- [ADR-028](ADR-028-resumable-component-installations.md) — возобновляемая загрузка внешних компонентов, журнал безопасной активации, восстановление и откат.

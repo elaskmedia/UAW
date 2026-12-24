@@ -28,6 +28,8 @@ type InstallProgress = { component: string; phase: string; downloaded: number; t
 type ComponentVariant = { id: string; label: string; url: string; sha256: string; size_bytes: number };
 type ComponentSpec = { id: string; name: string; description: string; version: string; homepage: string; note: string; variants: ComponentVariant[] };
 type ComponentInstallResult = { id: string; version: string; path: string; executable: string | null; already_installed: boolean; bytes: number };
+type ComponentState = { id: string; installed: boolean; present: boolean; version: string | null; variant: string | null; integrity: string; update_available: boolean; repair_available: boolean; rollback_available: boolean; previous_version: string | null; executable: string | null };
+type ComponentAction = "install" | "repair" | "update" | "rollback";
 
 const progressPercent = (value: InstallProgress | null) => (value && value.total ? Math.min(100, Math.round((value.downloaded / value.total) * 100)) : 0);
 
@@ -354,8 +356,10 @@ function App() {
   const [modelBusy, setModelBusy] = useState<string | null>(null);
   const [installProgress, setInstallProgress] = useState<InstallProgress | null>(null);
   const [componentCatalog, setComponentCatalog] = useState<ComponentSpec[]>([]);
+  const [componentStates, setComponentStates] = useState<ComponentState[]>([]);
   const [componentChoice, setComponentChoice] = useState<Record<string, string>>({});
   const [componentBusy, setComponentBusy] = useState<string | null>(null);
+  const [componentBusyAction, setComponentBusyAction] = useState<ComponentAction | null>(null);
   const [componentNotes, setComponentNotes] = useState<Record<string, string>>({});
   const [backups, setBackups] = useState<BackupSummary[]>([]);
   const [backupDialog, setBackupDialog] = useState<BackupTransferDialog | null>(null);
@@ -433,6 +437,7 @@ function App() {
     void invoke<ComfyCapability>("p5_comfy_capability").then(setComfyCapability).catch(() => undefined);
     void invoke<EngineRuntimeStatus>("p4_comfy_engine_status").then(setComfyRuntime).catch(() => undefined);
     void invoke<ComponentSpec[]>("p5_components_catalog").then(setComponentCatalog).catch(() => undefined);
+    void invoke<ComponentState[]>("p5_component_states").then((items) => setComponentStates(Array.isArray(items) ? items : [])).catch(() => undefined);
   }, [applyTasks]);
 
   useEffect(() => {
@@ -1351,6 +1356,7 @@ function App() {
       setComfyCapability(capability);
       setComfyRuntime(runtime);
       if (checks) setEngineChecks(checks);
+      void invoke<ComponentState[]>("p5_component_states").then((items) => setComponentStates(Array.isArray(items) ? items : [])).catch(() => undefined);
     } catch (reason) {
       if (reportError) setError(String(reason));
     }
@@ -1669,20 +1675,21 @@ function App() {
     return comp.variants.some((item) => item.id === pick) ? pick : comp.variants[0].id;
   }
 
-  async function installComponent(comp: ComponentSpec) {
+  async function installComponent(comp: ComponentSpec, action: ComponentAction = "install") {
     const variant = componentChoice[comp.id] ?? recommendedVariant(comp);
-    setComponentBusy(comp.id); setInstallProgress(null); setError(null);
+    setComponentBusy(comp.id); setComponentBusyAction(action); setInstallProgress(null); setError(null);
     setComponentNotes((notes) => ({ ...notes, [comp.id]: "" }));
     try {
-      const result = await invoke<ComponentInstallResult>("p5_component_install", { component: comp.id, variant });
+      const result = await invoke<ComponentInstallResult>("p5_component_install", { component: comp.id, variant, action });
       await refreshEngineState(comp.id === "comfyui");
+      await invoke<ComponentState[]>("p5_component_states").then((items) => setComponentStates(Array.isArray(items) ? items : [])).catch(() => undefined);
       setComponentNotes((notes) => ({ ...notes, [comp.id]: result.already_installed ? t("msg.alreadyInstalled") : t("msg.done", { path: result.executable ?? result.path }) }));
       if (!result.already_installed) notify("success", t("notify.installCompleteTitle"), comp.name);
     } catch (reason) {
       setComponentNotes((notes) => ({ ...notes, [comp.id]: t("msg.installFailed", { reason: String(reason) }) }));
       notify("error", t("notify.installFailedTitle"), String(reason));
     } finally {
-      setComponentBusy(null); setInstallProgress(null);
+      setComponentBusy(null); setComponentBusyAction(null); setInstallProgress(null);
     }
   }
 
@@ -2187,14 +2194,20 @@ function App() {
               <p className="muted">{t("setup.componentsText")}</p>
               <div className="component-grid">
                 {componentCatalog.map((comp) => {
-                  const installed = engines.find((engine) => engine.id === comp.id)?.installed ?? false;
+                  const state = componentStates.find((item) => item.id === comp.id);
+                  const installed = state?.installed ?? engines.find((engine) => engine.id === comp.id)?.installed ?? false;
+                  const damaged = state?.integrity === "damaged";
                   const busy = componentBusy === comp.id;
                   const variant = componentChoice[comp.id] ?? recommendedVariant(comp);
                   const shown = comp.variants.find((item) => item.id === variant) ?? comp.variants[0];
                   const percent = progressPercent(installProgress);
+                  const variantChanged = installed && !!state?.variant && state.variant !== variant;
+                  const updateAvailable = !!state?.update_available || variantChanged;
+                  const primaryAction: ComponentAction | null = damaged ? "repair" : !installed ? "install" : updateAvailable ? "update" : null;
+                  const primaryLabel = busy ? t("common.installing") : primaryAction === "repair" ? t("setup.repair") : primaryAction === "update" ? t("setup.update") : primaryAction === "install" ? t("setup.installWithSize", { size: formatSize(shown.size_bytes) }) : t("common.installedDone");
                   return (
                     <article className="component-card" key={comp.id}>
-                      <div className="card-top"><strong>{comp.name}</strong><span className={`badge ${installed ? "local" : ""}`}>{installed ? t("common.installed") : t("common.notInstalled")}</span></div>
+                      <div className="card-top"><strong>{comp.name}</strong><span className={`badge ${damaged ? "warning" : installed ? "local" : ""}`}>{damaged ? t("setup.damaged") : installed ? t("common.installed") : t("common.notInstalled")}</span></div>
                       <p className="muted">{comp.description}</p>
                       <p className="muted small">{comp.note}</p>
                       {comp.variants.length > 1 ? (
@@ -2202,9 +2215,15 @@ function App() {
                           <Select value={variant} options={comp.variants.map((item) => ({ value: item.id, label: `${item.label} · ${formatSize(item.size_bytes)}` }))} onChange={(value) => setComponentChoice((choices) => ({ ...choices, [comp.id]: value }))} disabled={busy} />
                         </label>
                       ) : <p className="muted small">{t("setup.downloadSize", { size: formatSize(shown.size_bytes) })}</p>}
-                      <button className={installed ? "secondary" : "primary"} onClick={() => void installComponent(comp)} disabled={busy || installed}>
-                        {busy ? t("common.installing") : installed ? t("common.installedDone") : t("setup.installWithSize", { size: formatSize(shown.size_bytes) })}
+                      <button className={installed && !damaged && !updateAvailable ? "secondary" : "primary"} onClick={() => primaryAction && void installComponent(comp, primaryAction)} disabled={busy || !primaryAction}>
+                        {busy && componentBusyAction === primaryAction ? t("common.installing") : primaryLabel}
                       </button>
+                      {advanced && installed && !damaged && !updateAvailable ? (
+                        <button className="secondary" onClick={() => void installComponent(comp, "repair")} disabled={busy}>{busy && componentBusyAction === "repair" ? t("common.installing") : t("setup.reinstall")}</button>
+                      ) : null}
+                      {advanced && installed && state?.rollback_available ? (
+                        <button className="secondary" onClick={() => void installComponent(comp, "rollback")} disabled={busy}>{busy && componentBusyAction === "rollback" ? t("common.installing") : t("setup.rollback")}</button>
+                      ) : null}
                       {busy && installProgress ? (
                         <div className="install-progress">
                           <div className="install-bar"><span style={{ width: `${percent}%` }} /></div>

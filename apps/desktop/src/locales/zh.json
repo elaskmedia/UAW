@@ -165,7 +165,7 @@
   "setup.subtitle": "诊断会显示实际可用的程序。缺少的引擎可以从下方目录安装：UAW 会下载官方压缩包，校验 SHA-256，并在无需管理员权限的情况下解压。",
   "setup.refresh": "更新诊断",
   "setup.componentsTitle": "组件",
-  "setup.componentsText": "版本、链接和校验和固定在 UAW 目录中。下载后会按 SHA-256 校验文件，不一致时取消安装。所有内容都安装到 UAW 数据文件夹。",
+  "setup.componentsText": "目录固定了每项版本、链接和校验值。中断的下载会自动续传，归档使用 SHA-256 验证，更新失败时会恢复可用版本。所有内容均安装在 UAW 数据目录中。",
   "setup.variant": "版本",
   "setup.downloadSize": "下载大小：{size}",
   "setup.installWithSize": "安装 · {size}",
@@ -550,5 +550,10 @@
   "backup.errorInvalidFile": "这不是有效的 UAW 备份，或文件已损坏。",
   "backup.errorUnsupported": "尚不支持此版本的加密备份。",
   "backup.errorDestination": "无法将文件保存到所选文件夹。请选择其他位置。",
-  "backup.note": "备份保存在本地。带密码导出会加密整个文件，UAW 不会保存密码。"
+  "backup.note": "备份保存在本地。带密码导出会加密整个文件，UAW 不会保存密码。",
+  "setup.damaged": "需要修复",
+  "setup.repair": "修复",
+  "setup.update": "更新",
+  "setup.rollback": "恢复上一版本",
+  "setup.reinstall": "重新安装"
 }

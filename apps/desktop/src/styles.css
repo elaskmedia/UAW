@@ -132,6 +132,7 @@ code, .mono { font-family: "Cascadia Code", "Consolas", monospace; font-size: 12
 .badge { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border-strong); font-size: 10px; font-weight: 600; letter-spacing: .055em; text-transform: uppercase; color: var(--muted); background: transparent; }
 .badge.local { color: var(--success); border-color: color-mix(in srgb, var(--success) 35%, transparent); background: color-mix(in srgb, var(--success) 9%, transparent); }
 .badge.cloud { color: var(--accent-2); border-color: color-mix(in srgb, var(--accent) 40%, transparent); background: var(--accent-soft); }
+.badge.warning { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 38%, transparent); background: color-mix(in srgb, var(--warning) 10%, transparent); }
 
 .alert { display: flex; align-items: center; gap: 10px; margin: 0 32px 8px; padding: 10px 14px; border-radius: 12px; border: 1px solid transparent; font-size: 13px; }
 .alert.error { color: color-mix(in srgb, var(--danger) 55%, var(--text)); border-color: color-mix(in srgb, var(--danger) 32%, transparent); background: color-mix(in srgb, var(--danger) 9%, transparent); }

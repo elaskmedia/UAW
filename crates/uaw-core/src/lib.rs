@@ -90,6 +90,8 @@ impl P0Application {
         }
         crate::backups::apply_pending_restore(&storage_root)
             .map_err(|error| format!("cannot apply pending backup restore: {error}"))?;
+        crate::components::recover_components(root)
+            .map_err(|error| format!("cannot recover managed components: {error}"))?;
         let log_file = storage_root
             .open_append_file(Path::new("logs/core.jsonl"))
             .map_err(|error| format!("unsafe log path: {error}"))?;

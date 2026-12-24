@@ -10,7 +10,10 @@ use uaw_core::backups::{
     BackupTransferProgress, RestoreStageResult,
 };
 use uaw_core::comfy::ComfyService;
-use uaw_core::components::{components, install_component, ComponentInstallResult, ComponentSpec};
+use uaw_core::components::{
+    component_states, components, manage_component, ComponentInstallResult, ComponentSpec,
+    ComponentState,
+};
 use uaw_core::documents::{
     ConvertDocumentInput, CreateDocumentInput, DocumentContent, DocumentInfo, DocumentService,
 };
@@ -714,6 +717,17 @@ fn p5_components_catalog() -> Vec<ComponentSpec> {
 }
 
 #[tauri::command]
+fn p5_component_states(state: State<'_, DesktopState>) -> Result<Vec<ComponentState>, String> {
+    let storage_root = state
+        .core
+        .lock()
+        .map_err(|_| "Core state is unavailable".to_owned())?
+        .storage_root()
+        .to_path_buf();
+    Ok(component_states(&storage_root))
+}
+
+#[tauri::command]
 fn p5_system_load(state: State<'_, DesktopState>) -> Result<SystemLoadSample, String> {
     let storage_root = state
         .core
@@ -743,6 +757,7 @@ async fn p5_component_install(
     state: State<'_, DesktopState>,
     component: String,
     variant: Option<String>,
+    action: Option<String>,
 ) -> Result<ComponentInstallResult, String> {
     let storage_root = {
         let core = state
@@ -752,10 +767,17 @@ async fn p5_component_install(
         core.storage_root().to_path_buf()
     };
     let handle = app.clone();
+    let action = action.unwrap_or_else(|| "install".to_owned());
     let result = tauri::async_runtime::spawn_blocking(move || {
-        install_component(&storage_root, &component, variant.as_deref(), |progress| {
-            let _ = handle.emit("uaw://install-progress", &progress);
-        })
+        manage_component(
+            &storage_root,
+            &component,
+            variant.as_deref(),
+            &action,
+            |progress| {
+                let _ = handle.emit("uaw://install-progress", &progress);
+            },
+        )
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -1033,6 +1055,7 @@ pub fn run() {
             p5_comfy_collect,
             p5_comfy_interrupt,
             p5_components_catalog,
+            p5_component_states,
             p5_component_install,
             p5_system_load,
             backup_list,
