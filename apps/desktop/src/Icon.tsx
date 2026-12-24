@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 export type IconName =
   | "chat" | "models" | "settings" | "tools" | "documents"
   | "monitor" | "setup" | "support" | "info" | "help" | "sun" | "moon" | "language"
-  | "file" | "folder" | "backup";
+  | "file" | "folder" | "backup" | "export" | "import" | "lock";
 
 const paths: Record<IconName, ReactNode> = {
   chat: <><path d="M5 5.5h14v10H9l-4 3v-13Z"/><path d="M8.5 9.5h7M8.5 12.5h4"/></>,
@@ -22,6 +22,9 @@ const paths: Record<IconName, ReactNode> = {
   file: <><path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4"/></>,
   folder: <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/>,
   backup: <><path d="M5 8a7.5 7.5 0 1 1-1 7"/><path d="M5 4v4H1"/><path d="M12 8v4l2.7 1.6"/></>,
+  export: <><path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></>,
+  import: <><path d="M12 4v11M8 11l4 4 4-4"/><path d="M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></>,
+  lock: <><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10M12 14v2.5"/></>,
 };
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {

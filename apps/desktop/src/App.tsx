@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { APP_INFO, SUPPORT } from "./branding";
 import { BrandMark, SplashScreen, type SplashPhase } from "./BrandAnimation";
@@ -159,6 +160,40 @@ type BackupSummary = {
   valid: boolean;
 };
 type BackupNotice = { backup_id: string; occurred_at_unix_ms: number; ok: boolean };
+type BackupExportResult = { path: string; file_name: string; size_bytes: number; encrypted: boolean };
+type BackupImportPreview = {
+  encrypted: boolean;
+  size_bytes: number;
+  created_at_unix_ms: number | null;
+  app_version: string | null;
+};
+type BackupTransferStage = "preparing" | "transferring" | "validating" | "finishing";
+type BackupTransferProgress = {
+  operation_id: string;
+  stage: BackupTransferStage;
+  completed_bytes: number;
+  total_bytes: number;
+};
+type BackupTransferDialog =
+  | { kind: "export"; backup: BackupSummary; protect: boolean; password: string; confirmation: string }
+  | { kind: "import"; source: string; file_name: string; preview: BackupImportPreview; password: string };
+
+type BackupErrorKind = "cancelled" | "passwordRequired" | "passwordOrDamaged" | "invalidFile" | "unsupported" | "destination" | null;
+
+function classifyBackupError(reason: unknown): BackupErrorKind {
+  const value = String(reason);
+  if (value.startsWith("backup-cancelled:")) return "cancelled";
+  if (value.startsWith("backup-password-required:")) return "passwordRequired";
+  if (value.startsWith("backup-password-or-damaged:")) return "passwordOrDamaged";
+  if (value.startsWith("backup-invalid-file:")) return "invalidFile";
+  if (value.startsWith("backup-unsupported-version:")) return "unsupported";
+  if (value.startsWith("backup-destination-error:")) return "destination";
+  return null;
+}
+
+function createBackupOperationId() {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 type ProviderForm = {
   id?: number;
@@ -204,6 +239,20 @@ function App() {
     return `${new Intl.NumberFormat(localeTag, { maximumFractionDigits: 1, minimumFractionDigits: 1 }).format(value)} ${unit}`;
   };
   const formatBackupDate = (timestamp: number) => new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" }).format(new Date(timestamp));
+  const backupErrorText = (reason: unknown) => {
+    const kind = classifyBackupError(reason);
+    if (kind === "passwordRequired") return t("backup.errorPasswordRequired");
+    if (kind === "passwordOrDamaged") return t("backup.errorPasswordOrDamaged");
+    if (kind === "invalidFile") return t("backup.errorInvalidFile");
+    if (kind === "unsupported") return t("backup.errorUnsupported");
+    if (kind === "destination") return t("backup.errorDestination");
+    return `${t("backup.error")} ${String(reason)}`;
+  };
+  const backupPercent = (progress: BackupTransferProgress | null) => {
+    if (!progress || progress.stage === "preparing" || progress.total_bytes <= 0) return 0;
+    if (progress.stage === "finishing") return 100;
+    return Math.max(0, Math.min(100, Math.round((progress.completed_bytes / progress.total_bytes) * 100)));
+  };
   const gibibytes = (bytes: number | null) => bytes === null ? t("common.unavailable") : `${(bytes / 1024 / 1024 / 1024).toFixed(1)} ${t("unit.gib")}`;
   const hardwareStatusLabel: Record<DataStatus, string> = {
     available: t("status.available"), partial: t("status.partial"), unavailable: t("status.unavailable"),
@@ -309,12 +358,17 @@ function App() {
   const [componentBusy, setComponentBusy] = useState<string | null>(null);
   const [componentNotes, setComponentNotes] = useState<Record<string, string>>({});
   const [backups, setBackups] = useState<BackupSummary[]>([]);
+  const [backupDialog, setBackupDialog] = useState<BackupTransferDialog | null>(null);
+  const [backupDialogError, setBackupDialogError] = useState<string | null>(null);
+  const [backupProgress, setBackupProgress] = useState<BackupTransferProgress | null>(null);
+  const [backupCancelRequested, setBackupCancelRequested] = useState(false);
   const [cloudPreset, setCloudPreset] = useState("openai");
   const [cloudKey, setCloudKey] = useState("");
   const [cloudModel, setCloudModel] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [splashPhase, setSplashPhase] = useState<SplashPhase>("visible");
   const selectedIdRef = useRef<number | null>(null);
+  const backupOperationRef = useRef<string | null>(null);
   const tasksRef = useRef<AgentTask[]>([]);
   const toastIdRef = useRef(0);
   const tRef = useRef(t);
@@ -475,6 +529,36 @@ function App() {
   }, [splashPhase, notify]);
 
   useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<BackupTransferProgress>("uaw://backup-transfer-progress", (event) => {
+      if (!disposed && event.payload.operation_id === backupOperationRef.current) {
+        setBackupProgress(event.payload);
+      }
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!backupDialog) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && backupOperationRef.current === null) {
+        setBackupDialog(null);
+        setBackupDialogError(null);
+        setBackupProgress(null);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [backupDialog]);
+
+  useEffect(() => {
     if (view === "settings") void refreshBackups();
     // Refresh only when the settings page opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -519,6 +603,165 @@ function App() {
       setBackups(await invoke<BackupSummary[]>("backup_list"));
     } catch (reason) {
       if (reportError) setError(String(reason));
+    }
+  }
+
+  function openExportDialog(backup: BackupSummary) {
+    if (busyAction !== null || !backup.valid) return;
+    setBackupDialogError(null);
+    setBackupProgress(null);
+    setBackupCancelRequested(false);
+    setBackupDialog({ kind: "export", backup, protect: false, password: "", confirmation: "" });
+  }
+
+  async function chooseImportBackup() {
+    if (busyAction !== null) return;
+    setError(null);
+    setNotice(null);
+    setBackupDialogError(null);
+    setBackupProgress(null);
+    setBusyAction("backup-preview");
+    try {
+      const selected = await open({
+        title: t("backup.importTitle"),
+        multiple: false,
+        directory: false,
+        filters: [{ name: t("backup.fileFilter"), extensions: ["uawbackup"] }],
+      });
+      if (typeof selected !== "string") return;
+      const preview = await invoke<BackupImportPreview>("backup_preview_import", { source: selected });
+      const fileName = selected.split(/[\\/]/).pop() ?? selected;
+      setBackupDialog({ kind: "import", source: selected, file_name: fileName, preview, password: "" });
+    } catch (reason) {
+      setError(backupErrorText(reason));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  function closeBackupDialog() {
+    if (backupOperationRef.current !== null) return;
+    setBackupDialog(null);
+    setBackupDialogError(null);
+    setBackupProgress(null);
+    setBackupCancelRequested(false);
+  }
+
+  async function submitBackupDialog() {
+    const dialog = backupDialog;
+    if (!dialog || backupOperationRef.current !== null) return;
+    setBackupDialogError(null);
+
+    if (dialog.kind === "export") {
+      if (dialog.protect && dialog.password.length === 0) {
+        setBackupDialogError(t("backup.passwordRequired"));
+        return;
+      }
+      if (dialog.protect && dialog.password !== dialog.confirmation) {
+        setBackupDialogError(t("backup.passwordMismatch"));
+        return;
+      }
+      let destination: string | null;
+      try {
+        const stamp = new Date().toISOString().slice(0, 10);
+        destination = await save({
+          title: t("backup.exportTitle"),
+          defaultPath: `uaw-backup-${stamp}.uawbackup`,
+          filters: [{ name: t("backup.fileFilter"), extensions: ["uawbackup"] }],
+        });
+      } catch (reason) {
+        setBackupDialogError(String(reason));
+        return;
+      }
+      if (!destination) return;
+
+      const operationId = createBackupOperationId();
+      backupOperationRef.current = operationId;
+      setBusyAction("backup-export");
+      setBackupCancelRequested(false);
+      setBackupProgress({
+        operation_id: operationId,
+        stage: "preparing",
+        completed_bytes: 0,
+        total_bytes: dialog.backup.size_bytes,
+      });
+      try {
+        const result = await invoke<BackupExportResult>("backup_export", {
+          backupId: dialog.backup.id,
+          destination,
+          password: dialog.protect ? dialog.password : null,
+          operationId,
+        });
+        await refreshBackups(false);
+        setBackupDialog(null);
+        setBackupProgress(null);
+        setNotice(t("backup.exportedText", { file: result.file_name }));
+        notify("success", t("backup.exportedTitle"));
+      } catch (reason) {
+        if (classifyBackupError(reason) === "cancelled") {
+          setBackupDialog(null);
+          setBackupProgress(null);
+          setNotice(t("backup.cancelledText"));
+        } else {
+          setBackupDialogError(backupErrorText(reason));
+        }
+      } finally {
+        backupOperationRef.current = null;
+        setBusyAction(null);
+        setBackupCancelRequested(false);
+      }
+      return;
+    }
+
+    if (dialog.preview.encrypted && dialog.password.length === 0) {
+      setBackupDialogError(t("backup.passwordRequired"));
+      return;
+    }
+    const operationId = createBackupOperationId();
+    backupOperationRef.current = operationId;
+    setBusyAction("backup-import");
+    setBackupCancelRequested(false);
+    setBackupProgress({
+      operation_id: operationId,
+      stage: "preparing",
+      completed_bytes: 0,
+      total_bytes: dialog.preview.size_bytes,
+    });
+    try {
+      await invoke<BackupSummary>("backup_import", {
+        source: dialog.source,
+        password: dialog.preview.encrypted ? dialog.password : null,
+        operationId,
+      });
+      await refreshBackups(false);
+      setBackupDialog(null);
+      setBackupProgress(null);
+      setNotice(t("backup.importedText"));
+      notify("success", t("backup.importedTitle"));
+    } catch (reason) {
+      if (classifyBackupError(reason) === "cancelled") {
+        setBackupDialog(null);
+        setBackupProgress(null);
+        setNotice(t("backup.cancelledText"));
+      } else {
+        setBackupDialogError(backupErrorText(reason));
+      }
+    } finally {
+      backupOperationRef.current = null;
+      setBusyAction(null);
+      setBackupCancelRequested(false);
+    }
+  }
+
+  async function cancelBackupTransfer() {
+    const operationId = backupOperationRef.current;
+    if (!operationId || backupCancelRequested) return;
+    setBackupCancelRequested(true);
+    try {
+      const accepted = await invoke<boolean>("backup_transfer_cancel", { operationId });
+      if (!accepted) setBackupCancelRequested(false);
+    } catch {
+      setBackupCancelRequested(false);
     }
   }
 
@@ -1762,9 +2005,14 @@ function App() {
             <div className="panel narrow backup-panel">
               <div className="section-heading backup-heading">
                 <div><h2>{t("settings.backupTitle")}</h2><p>{t("settings.backupText")}</p></div>
-                <button className="primary" type="button" disabled={busyAction !== null} onClick={() => void createBackup()}>
-                  <Icon name="backup" size={16} />{busyAction === "backup-create" ? t("backup.creating") : t("backup.create")}
-                </button>
+                <div className="backup-heading-actions">
+                  <button className="secondary" type="button" disabled={busyAction !== null} onClick={() => void chooseImportBackup()}>
+                    <Icon name="import" size={16} />{busyAction === "backup-preview" ? t("backup.preparingImport") : t("backup.import")}
+                  </button>
+                  <button className="primary" type="button" disabled={busyAction !== null} onClick={() => void createBackup()}>
+                    <Icon name="backup" size={16} />{busyAction === "backup-create" ? t("backup.creating") : t("backup.create")}
+                  </button>
+                </div>
               </div>
               <div className="backup-list" role="list">
                 {backups.length === 0 ? (
@@ -1776,13 +2024,18 @@ function App() {
                       <strong>{formatBackupDate(backup.created_at_unix_ms)}</strong>
                       <span>{formatBackupSize(backup.size_bytes)}{backup.valid ? "" : ` · ${t("backup.invalid")}`}</span>
                     </div>
-                    <button className="secondary" type="button" disabled={!backup.valid || busyAction !== null} onClick={() => void restoreBackup(backup)}>
-                      {busyAction === `backup-restore:${backup.id}` || busyAction === "backup-restart" ? t("backup.restoring") : t("backup.restore")}
-                    </button>
+                    <div className="backup-row-actions">
+                      <button className="secondary" type="button" disabled={!backup.valid || busyAction !== null} onClick={() => openExportDialog(backup)}>
+                        <Icon name="export" size={15} />{t("backup.export")}
+                      </button>
+                      <button className="secondary" type="button" disabled={!backup.valid || busyAction !== null} onClick={() => void restoreBackup(backup)}>
+                        {busyAction === `backup-restore:${backup.id}` || busyAction === "backup-restart" ? t("backup.restoring") : t("backup.restore")}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
-              <p className="backup-note"><Icon name="info" size={15} /><span>{t("settings.storageText")}</span></p>
+              <p className="backup-note"><Icon name="info" size={15} /><span>{t("backup.note")}</span></p>
             </div>
           </div>
         ) : null}
@@ -2107,6 +2360,91 @@ function App() {
 
         {view === "monitor" ? <SystemMonitor /> : null}
       </section>
+
+      {backupDialog ? (() => {
+        const transferring = busyAction === "backup-export" || busyAction === "backup-import";
+        const progress = backupPercent(backupProgress);
+        const isExport = backupDialog.kind === "export";
+        return (
+          <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="backup-transfer-title" onClick={closeBackupDialog}>
+            <div className="modal backup-transfer-modal" onClick={(event) => event.stopPropagation()}>
+              <button className="icon-button modal-close" aria-label={t("common.close")} disabled={transferring} onClick={closeBackupDialog}>×</button>
+              <div className="backup-transfer-heading">
+                <span className="backup-transfer-icon" aria-hidden="true"><Icon name={isExport ? (backupDialog.kind === "export" && backupDialog.protect ? "lock" : "export") : backupDialog.kind === "import" && backupDialog.preview.encrypted ? "lock" : "import"} size={21} /></span>
+                <div>
+                  <h2 id="backup-transfer-title">{t(isExport ? "backup.exportTitle" : "backup.importTitle")}</h2>
+                  <p>{isExport && backupDialog.kind === "export"
+                    ? t("backup.exportText", { date: formatBackupDate(backupDialog.backup.created_at_unix_ms) })
+                    : t(backupDialog.kind === "import" && backupDialog.preview.encrypted ? "backup.importEncryptedNote" : "backup.importNote")}</p>
+                </div>
+              </div>
+
+              {backupDialog.kind === "export" ? (
+                <>
+                  <div className="backup-transfer-file">
+                    <span className="backup-row-icon" aria-hidden="true"><Icon name="backup" size={17} /></span>
+                    <div><strong>{formatBackupDate(backupDialog.backup.created_at_unix_ms)}</strong><span>{formatBackupSize(backupDialog.backup.size_bytes)}</span></div>
+                    <span className={`badge ${backupDialog.protect ? "local" : ""}`}>{backupDialog.protect ? t("backup.encryptedBadge") : t("backup.plainBadge")}</span>
+                  </div>
+                  <div>
+                    <label className="switch-row setting-switch backup-password-toggle">
+                      <input type="checkbox" checked={backupDialog.protect} disabled={transferring} onChange={(event) => setBackupDialog({ ...backupDialog, protect: event.target.checked, password: "", confirmation: "" })} />
+                      <span className="slider-track" aria-hidden="true"><span className="slider-thumb" /></span>
+                      <span><Icon name="lock" size={15} />{t("backup.protect")}</span>
+                    </label>
+                    <p className="backup-password-note">{t("backup.protectHint")}</p>
+                  </div>
+                  {backupDialog.protect ? (
+                    <div className="settings-grid backup-password-grid">
+                      <label>{t("backup.password")}<input type="password" value={backupDialog.password} autoComplete="new-password" maxLength={256} disabled={transferring} onChange={(event) => setBackupDialog({ ...backupDialog, password: event.target.value })} /></label>
+                      <label>{t("backup.passwordConfirm")}<input type="password" value={backupDialog.confirmation} autoComplete="new-password" maxLength={256} disabled={transferring} onChange={(event) => setBackupDialog({ ...backupDialog, confirmation: event.target.value })} /></label>
+                      <small className="full backup-password-hint">{t("backup.passwordHint")}</small>
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <div className="backup-transfer-file">
+                    <span className="backup-transfer-file-icon" aria-hidden="true"><Icon name={backupDialog.preview.encrypted ? "lock" : "backup"} size={18} /></span>
+                    <div><strong title={backupDialog.file_name}>{backupDialog.file_name}</strong><span>{formatBackupSize(backupDialog.preview.size_bytes)}{backupDialog.preview.created_at_unix_ms ? ` · ${formatBackupDate(backupDialog.preview.created_at_unix_ms)}` : ""}</span></div>
+                    <span className={`badge ${backupDialog.preview.encrypted ? "local" : ""}`}>{backupDialog.preview.encrypted ? t("backup.encryptedBadge") : t("backup.plainBadge")}</span>
+                  </div>
+                  {backupDialog.preview.encrypted ? (
+                    <label className="backup-password-field">{t("backup.password")}<input type="password" value={backupDialog.password} autoComplete="current-password" maxLength={256} disabled={transferring} autoFocus onChange={(event) => setBackupDialog({ ...backupDialog, password: event.target.value })} /><small>{t("backup.passwordHint")}</small></label>
+                  ) : (
+                    <p className="backup-password-note">{t("backup.plainImportNote")}</p>
+                  )}
+                </>
+              )}
+
+              {backupDialogError ? <p className="backup-inline-error" role="alert">{backupDialogError}</p> : null}
+
+              {transferring ? (
+                <div className="backup-progress" role="status" aria-live="polite">
+                  <div className="backup-progress-head"><span>{t(`backup.stage.${backupProgress?.stage ?? "preparing"}`)}</span><strong>{progress}%</strong></div>
+                  <div className="backup-progress-track" aria-hidden="true"><span style={{ width: `${progress}%` }} /></div>
+                  <small>{t("backup.keepOpen")}</small>
+                </div>
+              ) : null}
+
+              <div className="form-actions backup-transfer-actions">
+                {transferring ? (
+                  <button className="secondary" type="button" disabled={backupCancelRequested} onClick={() => void cancelBackupTransfer()}>
+                    {backupCancelRequested ? t("backup.cancelling") : t("backup.cancelTransfer")}
+                  </button>
+                ) : (
+                  <>
+                    <button className="secondary" type="button" onClick={closeBackupDialog}>{t("common.cancel")}</button>
+                    <button className="primary" type="button" onClick={() => void submitBackupDialog()}>
+                      {isExport ? t("backup.saveFile") : t("backup.import")}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })() : null}
 
       {overlay === "help" ? <HelpGuide onClose={() => setOverlay(null)} /> : null}
 

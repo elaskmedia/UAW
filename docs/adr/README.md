@@ -26,3 +26,4 @@
 - [ADR-024](ADR-024-response-style-permissions-and-help.md) — стиль ответа и температура в чате, справка и режимы разрешений.
 - [ADR-025](ADR-025-project-files-manager.md) — файловый менеджер папки projects поверх Tool Gateway и режимов разрешений.
 - [ADR-026](ADR-026-user-data-backup-and-restore.md) — проверяемые резервные копии без секретов, отложенное восстановление и автоматический откат.
+- [ADR-027](ADR-027-portable-encrypted-backups.md) — экспорт и импорт `.uawbackup` через системный проводник, Argon2id и AES-256-GCM, прогресс и отмена.

@@ -1,8 +1,14 @@
 use serde_json::json;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, RunEvent, State};
 use uaw_core::agent::{AgentService, AgentTaskView, CreateAgentTaskInput};
-use uaw_core::backups::{BackupNotice, BackupService, BackupSummary, RestoreStageResult};
+use uaw_core::backups::{
+    BackupExportResult, BackupImportPreview, BackupNotice, BackupService, BackupSummary,
+    BackupTransferProgress, RestoreStageResult,
+};
 use uaw_core::comfy::ComfyService;
 use uaw_core::components::{components, install_component, ComponentInstallResult, ComponentSpec};
 use uaw_core::documents::{
@@ -32,6 +38,59 @@ use uaw_core::tools::{
     InvokeToolInput, ToolAuditView, ToolGateway, ToolOutcome, ToolPermissionMode, ToolView,
 };
 use uaw_core::{P0Application, P0Status};
+use zeroize::Zeroize;
+
+#[derive(Default)]
+struct BackupTransferRegistry {
+    cancellations: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+
+impl BackupTransferRegistry {
+    fn register(&self, operation_id: &str) -> Result<Arc<AtomicBool>, String> {
+        if operation_id.is_empty()
+            || operation_id.len() > 128
+            || !operation_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return Err("backup transfer identifier is invalid".to_owned());
+        }
+        let mut cancellations = self
+            .cancellations
+            .lock()
+            .map_err(|_| "backup transfer registry is unavailable".to_owned())?;
+        if cancellations.contains_key(operation_id) {
+            return Err("backup transfer is already running".to_owned());
+        }
+        let token = Arc::new(AtomicBool::new(false));
+        cancellations.insert(operation_id.to_owned(), Arc::clone(&token));
+        Ok(token)
+    }
+
+    fn cancel(&self, operation_id: &str) -> bool {
+        let Ok(cancellations) = self.cancellations.lock() else {
+            return false;
+        };
+        let Some(token) = cancellations.get(operation_id) else {
+            return false;
+        };
+        token.store(true, Ordering::SeqCst);
+        true
+    }
+
+    fn release(&self, operation_id: &str, token: &Arc<AtomicBool>) -> bool {
+        let Ok(mut cancellations) = self.cancellations.lock() else {
+            return false;
+        };
+        let matches = cancellations
+            .get(operation_id)
+            .is_some_and(|current| Arc::ptr_eq(current, token));
+        if matches {
+            cancellations.remove(operation_id);
+        }
+        matches
+    }
+}
 
 struct DesktopState {
     core: Mutex<P0Application>,
@@ -46,6 +105,7 @@ struct DesktopState {
     external: Arc<ExternalEngineService>,
     model_pulls: Arc<ModelPullRegistry>,
     backups: Arc<BackupService>,
+    backup_transfers: Arc<BackupTransferRegistry>,
 }
 
 #[tauri::command]
@@ -62,6 +122,94 @@ async fn backup_create(state: State<'_, DesktopState>) -> Result<BackupSummary, 
     tauri::async_runtime::spawn_blocking(move || service.create())
         .await
         .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn backup_export(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    backup_id: String,
+    destination: String,
+    password: Option<String>,
+    operation_id: String,
+) -> Result<BackupExportResult, String> {
+    let service = Arc::clone(&state.backups);
+    let registry = Arc::clone(&state.backup_transfers);
+    let cancel = registry.register(&operation_id)?;
+    let worker_cancel = Arc::clone(&cancel);
+    let worker_operation = operation_id.clone();
+    let progress_app = app.clone();
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        let mut password = password;
+        let result = service.export_backup(
+            &backup_id,
+            Path::new(&destination),
+            password.as_deref(),
+            &worker_operation,
+            &worker_cancel,
+            |progress: BackupTransferProgress| {
+                let _ = progress_app.emit("uaw://backup-transfer-progress", &progress);
+            },
+        );
+        if let Some(value) = password.as_mut() {
+            value.zeroize();
+        }
+        result
+    })
+    .await;
+    registry.release(&operation_id, &cancel);
+    joined.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn backup_preview_import(
+    state: State<'_, DesktopState>,
+    source: String,
+) -> Result<BackupImportPreview, String> {
+    let service = Arc::clone(&state.backups);
+    tauri::async_runtime::spawn_blocking(move || service.preview_import(Path::new(&source)))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn backup_import(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    source: String,
+    password: Option<String>,
+    operation_id: String,
+) -> Result<BackupSummary, String> {
+    let service = Arc::clone(&state.backups);
+    let registry = Arc::clone(&state.backup_transfers);
+    let cancel = registry.register(&operation_id)?;
+    let worker_cancel = Arc::clone(&cancel);
+    let worker_operation = operation_id.clone();
+    let progress_app = app.clone();
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        let mut password = password;
+        let result = service.import_backup(
+            Path::new(&source),
+            password.as_deref(),
+            &worker_operation,
+            &worker_cancel,
+            |progress: BackupTransferProgress| {
+                let _ = progress_app.emit("uaw://backup-transfer-progress", &progress);
+            },
+        );
+        if let Some(value) = password.as_mut() {
+            value.zeroize();
+        }
+        result
+    })
+    .await;
+    registry.release(&operation_id, &cancel);
+    joined.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn backup_transfer_cancel(state: State<'_, DesktopState>, operation_id: String) -> bool {
+    state.backup_transfers.cancel(&operation_id)
 }
 
 #[tauri::command]
@@ -761,6 +909,7 @@ async fn p1_send_message(
 
 pub fn run() {
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             configure_bundled_runtime(app.handle());
             let application = P0Application::start().map_err(std::io::Error::other)?;
@@ -815,6 +964,7 @@ pub fn run() {
                 external,
                 model_pulls: Arc::new(ModelPullRegistry::default()),
                 backups,
+                backup_transfers: Arc::new(BackupTransferRegistry::default()),
             });
             std::thread::spawn(move || {
                 let _ = auto_start.start_comfyui();
@@ -887,6 +1037,10 @@ pub fn run() {
             p5_system_load,
             backup_list,
             backup_create,
+            backup_export,
+            backup_preview_import,
+            backup_import,
+            backup_transfer_cancel,
             backup_stage_restore,
             backup_take_notice,
             backup_restart,
