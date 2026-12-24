@@ -55,6 +55,13 @@ pub struct ComponentState {
     pub executable: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RollbackPruneReport {
+    pub removed: Vec<String>,
+    pub freed_bytes: u64,
+    pub errors: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct ComponentRecordSummary {
     version: String,
@@ -580,6 +587,68 @@ pub fn component_states(storage_root: &Path) -> Vec<ComponentState> {
             }
         })
         .collect()
+}
+
+/// Removes only verified previous versions whose replacement has stayed healthy
+/// for at least `max_age_ms`. Damaged installations and interrupted updates are
+/// never used as a reason to discard a rollback copy.
+pub fn prune_component_rollbacks(storage_root: &Path, max_age_ms: u64) -> RollbackPruneReport {
+    let mut report = RollbackPruneReport::default();
+    let now = now_unix_ms();
+    for state in component_states(storage_root) {
+        if state.integrity != "ok" || !state.rollback_available {
+            continue;
+        }
+        let Ok(Some(record)) = read_record(storage_root, &state.id) else {
+            continue;
+        };
+        if record.previous.is_none() || now.saturating_sub(record.installed_at_unix_ms) < max_age_ms
+        {
+            continue;
+        }
+        let rollback = component_rollback_path(storage_root, &state.id);
+        let bytes = tree_size(&rollback).unwrap_or(0);
+        match fs::remove_dir_all(&rollback) {
+            Ok(()) => {
+                let mut updated = record;
+                updated.previous = None;
+                if let Err(error) =
+                    write_json_atomic(&component_record_path(storage_root, &state.id), &updated)
+                {
+                    report.errors.push(format!(
+                        "{}: cannot update component record: {error}",
+                        state.id
+                    ));
+                    continue;
+                }
+                report.freed_bytes = report.freed_bytes.saturating_add(bytes);
+                report.removed.push(state.id);
+            }
+            Err(error) => report
+                .errors
+                .push(format!("{}: cannot remove old rollback: {error}", state.id)),
+        }
+    }
+    report
+}
+
+fn tree_size(path: &Path) -> Result<u64, String> {
+    let mut total = 0u64;
+    let mut pending = vec![path.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        let metadata = fs::symlink_metadata(&current).map_err(|error| error.to_string())?;
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        if metadata.is_dir() {
+            for entry in fs::read_dir(&current).map_err(|error| error.to_string())? {
+                pending.push(entry.map_err(|error| error.to_string())?.path());
+            }
+        } else {
+            total = total.saturating_add(metadata.len());
+        }
+    }
+    Ok(total)
 }
 
 /// Скачивает, проверяет SHA-256 и распаковывает компонент в
@@ -1126,6 +1195,51 @@ mod tests {
             .expect("restored state");
         assert_eq!(restored.version.as_deref(), Some("9.0.2"));
         assert!(!restored.rollback_available);
+    }
+
+    #[test]
+    fn rollback_cleanup_requires_a_healthy_current_installation() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let mut record = fake_install(directory.path(), "9.0.3", b"healthy");
+        record.previous = Some(ComponentRecordSummary {
+            version: "9.0.2".into(),
+            variant: Some("default".into()),
+            sha256: "1".repeat(64),
+        });
+        write_json_atomic(&component_record_path(directory.path(), "ffmpeg"), &record).unwrap();
+        let rollback = component_rollback_path(directory.path(), "ffmpeg");
+        fs::create_dir_all(rollback.join("bin")).unwrap();
+        fs::write(rollback.join("bin/ffmpeg.exe"), b"old").unwrap();
+
+        fs::remove_file(directory.path().join("engines/ffmpeg/bin/ffmpeg.exe")).unwrap();
+        let damaged = prune_component_rollbacks(directory.path(), 0);
+        assert!(damaged.removed.is_empty());
+        assert!(rollback.is_dir());
+    }
+
+    #[test]
+    fn expired_rollback_is_removed_and_record_is_cleared() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let mut record = fake_install(directory.path(), "9.0.3", b"healthy");
+        record.previous = Some(ComponentRecordSummary {
+            version: "9.0.2".into(),
+            variant: None,
+            sha256: "1".repeat(64),
+        });
+        write_json_atomic(&component_record_path(directory.path(), "ffmpeg"), &record).unwrap();
+        let rollback = component_rollback_path(directory.path(), "ffmpeg");
+        fs::create_dir_all(rollback.join("bin")).unwrap();
+        fs::write(rollback.join("bin/ffmpeg.exe"), b"old-version").unwrap();
+
+        let report = prune_component_rollbacks(directory.path(), 1);
+        assert_eq!(report.removed, vec!["ffmpeg"]);
+        assert!(!rollback.exists());
+        let state = component_states(directory.path())
+            .into_iter()
+            .find(|item| item.id == "ffmpeg")
+            .unwrap();
+        assert!(!state.rollback_available);
+        assert!(state.installed);
     }
 
     #[test]

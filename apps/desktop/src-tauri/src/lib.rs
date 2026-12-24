@@ -9,13 +9,14 @@ use uaw_core::backups::{
     BackupExportResult, BackupImportPreview, BackupNotice, BackupService, BackupSummary,
     BackupTransferProgress, RestoreStageResult,
 };
-use uaw_core::comfy::ComfyService;
+use uaw_core::comfy::{ComfyJobView, ComfyService};
 use uaw_core::components::{
     component_states, components, manage_component, ComponentInstallResult, ComponentSpec,
     ComponentState,
 };
 use uaw_core::documents::{
-    ConvertDocumentInput, CreateDocumentInput, DocumentContent, DocumentInfo, DocumentService,
+    ConvertDocumentInput, CreateDocumentInput, DocumentContent, DocumentHistoryEntry, DocumentInfo,
+    DocumentService, RestoreDocumentInput, SaveDocumentInput,
 };
 use uaw_core::engine_supervisor::{EngineCheck, EngineRuntimeStatus, EngineSupervisor};
 use uaw_core::external_engines::{ExternalEngineService, ModelConvertInput};
@@ -705,6 +706,35 @@ fn p3_convert_document(
 }
 
 #[tauri::command]
+fn p3_save_document(
+    state: State<'_, DesktopState>,
+    input: SaveDocumentInput,
+) -> Result<DocumentContent, String> {
+    state.documents.save(input)
+}
+
+#[tauri::command]
+fn p3_document_history(
+    state: State<'_, DesktopState>,
+    path: String,
+) -> Result<Vec<DocumentHistoryEntry>, String> {
+    state.documents.history(&path)
+}
+
+#[tauri::command]
+fn p3_restore_document(
+    state: State<'_, DesktopState>,
+    input: RestoreDocumentInput,
+) -> Result<DocumentContent, String> {
+    state.documents.restore(input)
+}
+
+#[tauri::command]
+fn p3_delete_document(state: State<'_, DesktopState>, path: String) -> Result<(), String> {
+    state.documents.delete(&path)
+}
+
+#[tauri::command]
 fn p2_list_mcp(state: State<'_, DesktopState>) -> Result<Vec<McpServerView>, String> {
     state.mcp.list()
 }
@@ -794,6 +824,14 @@ fn p2_cancel_task(state: State<'_, DesktopState>, id: i64) -> Result<(), String>
 #[tauri::command]
 fn p2_resume_task(state: State<'_, DesktopState>, id: i64) -> Result<AgentTaskView, String> {
     state.agent.resume(id)
+}
+
+#[tauri::command]
+fn p2_retry_task_planning(
+    state: State<'_, DesktopState>,
+    id: i64,
+) -> Result<AgentTaskView, String> {
+    state.agent.retry_planning(id)
 }
 
 #[tauri::command]
@@ -1050,6 +1088,62 @@ async fn p5_comfy_interrupt(state: State<'_, DesktopState>) -> Result<serde_json
 }
 
 #[tauri::command]
+async fn p5_comfy_enqueue(
+    state: State<'_, DesktopState>,
+    workflow: serde_json::Value,
+    label: Option<String>,
+) -> Result<ComfyJobView, String> {
+    let service = Arc::clone(&state.comfy);
+    tauri::async_runtime::spawn_blocking(move || service.enqueue_job(label.as_deref(), workflow))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn p5_comfy_jobs(
+    state: State<'_, DesktopState>,
+    limit: Option<u32>,
+) -> Result<Vec<ComfyJobView>, String> {
+    let service = Arc::clone(&state.comfy);
+    tauri::async_runtime::spawn_blocking(move || service.list_jobs(limit.unwrap_or(50)))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn p5_comfy_job_cancel(
+    state: State<'_, DesktopState>,
+    id: i64,
+) -> Result<ComfyJobView, String> {
+    let service = Arc::clone(&state.comfy);
+    tauri::async_runtime::spawn_blocking(move || service.cancel_job(id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn p5_comfy_job_retry(
+    state: State<'_, DesktopState>,
+    id: i64,
+) -> Result<ComfyJobView, String> {
+    let service = Arc::clone(&state.comfy);
+    tauri::async_runtime::spawn_blocking(move || service.retry_job(id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn p5_comfy_job_collect(
+    state: State<'_, DesktopState>,
+    id: i64,
+) -> Result<ComfyJobView, String> {
+    let service = Arc::clone(&state.comfy);
+    tauri::async_runtime::spawn_blocking(move || service.collect_job(id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn p9_blender_convert(
     state: State<'_, DesktopState>,
     input: ModelConvertInput,
@@ -1153,6 +1247,8 @@ pub fn run() {
                 BackupService::open(application.storage_root()).map_err(std::io::Error::other)?,
             );
             let auto_start = Arc::clone(&engines);
+            let queue_worker = Arc::clone(&comfy);
+            let recovery_agent = Arc::clone(&agent);
             app.manage(DesktopState {
                 core: Mutex::new(application),
                 p1,
@@ -1169,6 +1265,14 @@ pub fn run() {
                 backup_transfers: Arc::new(BackupTransferRegistry::default()),
                 offline_packs: Arc::new(OfflinePackRegistry::default()),
             });
+            recovery_agent.recover_in_background();
+            std::thread::Builder::new()
+                .name("uaw-comfy-queue".to_owned())
+                .spawn(move || loop {
+                    let _ = queue_worker.process_queue_once();
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                })
+                .map_err(std::io::Error::other)?;
             std::thread::spawn(move || {
                 let _ = auto_start.start_comfyui();
             });
@@ -1206,6 +1310,10 @@ pub fn run() {
             p3_read_document,
             p3_create_document,
             p3_convert_document,
+            p3_save_document,
+            p3_document_history,
+            p3_restore_document,
+            p3_delete_document,
             p2_list_mcp,
             p2_save_mcp,
             p2_delete_mcp,
@@ -1217,6 +1325,7 @@ pub fn run() {
             p2_confirm_task,
             p2_cancel_task,
             p2_resume_task,
+            p2_retry_task_planning,
             p4_hardware,
             p4_hardware_setup,
             p4_save_hardware_profile,
@@ -1235,6 +1344,11 @@ pub fn run() {
             p5_comfy_history,
             p5_comfy_collect,
             p5_comfy_interrupt,
+            p5_comfy_enqueue,
+            p5_comfy_jobs,
+            p5_comfy_job_cancel,
+            p5_comfy_job_retry,
+            p5_comfy_job_collect,
             p5_components_catalog,
             p5_component_states,
             p5_component_install,

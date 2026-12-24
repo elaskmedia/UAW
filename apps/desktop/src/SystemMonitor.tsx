@@ -6,6 +6,8 @@ import { useI18n, type Translate } from "./i18n";
 export type SystemLoadSample = {
   sampled_at_unix_ms: number;
   cpu_percent: number | null;
+  gpu_percent: number | null;
+  gpu_status: "available" | "measuring" | "unavailable";
   ram_total_bytes: number | null;
   ram_used_bytes: number | null;
   ram_available_bytes: number | null;
@@ -80,7 +82,7 @@ function sparklinePath(values: Array<number | null>, width: number, height: numb
   return d.trim();
 }
 
-function MetricCard({ label, value, hint, percent, icon, ariaLabel }: { label: string; value: string; hint: string; percent: number | null; icon: "cpu" | "memory" | "disk"; ariaLabel: string }) {
+function MetricCard({ label, value, hint, percent, icon, ariaLabel }: { label: string; value: string; hint: string; percent: number | null; icon: "cpu" | "memory" | "disk" | "gpu"; ariaLabel: string }) {
   const safe = percent == null ? null : Math.max(0, Math.min(100, percent));
   return (
     <article className="metric-card">
@@ -102,17 +104,22 @@ export const MONITOR_WIDGETS: MonitorWidget[] = [
     defaultEnabled: true,
     render: ({ sample, t }) => {
       const cpu = clampPercent(sample?.cpu_percent);
+      const gpu = clampPercent(sample?.gpu_percent);
       const ram = usagePercent(sample?.ram_used_bytes ?? null, sample?.ram_total_bytes ?? null);
       const diskUsed = sample?.storage_total_bytes != null && sample.storage_free_bytes != null ? sample.storage_total_bytes - sample.storage_free_bytes : null;
       const disk = usagePercent(diskUsed, sample?.storage_total_bytes ?? null);
       const cpuValue = cpu == null ? t("monitor.measuring") : Math.round(cpu) + "%";
       const ramValue = ram == null ? t("common.noData") : Math.round(ram) + "%";
       const diskValue = disk == null ? t("common.noData") : Math.round(disk) + "%";
+      const gpuValue = gpu == null
+        ? sample?.gpu_status === "measuring" ? t("monitor.measuring") : t("common.noData")
+        : Math.round(gpu) + "%";
       return (
         <div className="metric-grid">
           <MetricCard label={t("monitor.cpu")} value={cpuValue} hint={t("monitor.logicalThreads", { count: sample?.logical_cores ?? "—" })} percent={cpu} icon="cpu" ariaLabel={t("monitor.cardAria", { label: t("monitor.cpu"), value: cpuValue })} />
           <MetricCard label={t("monitor.ram")} value={ramValue} hint={sample ? t("monitor.ramValueHint", { used: gibibytes(sample.ram_used_bytes, t), total: gibibytes(sample.ram_total_bytes, t) }) : t("monitor.awaitingSample")} percent={ram} icon="memory" ariaLabel={t("monitor.cardAria", { label: t("monitor.ram"), value: ramValue })} />
           <MetricCard label={t("monitor.disk")} value={diskValue} hint={sample ? t("monitor.diskHint", { free: gibibytes(sample.storage_free_bytes, t), total: gibibytes(sample.storage_total_bytes, t) }) : t("monitor.awaitingSample")} percent={disk} icon="disk" ariaLabel={t("monitor.cardAria", { label: t("monitor.disk"), value: diskValue })} />
+          <MetricCard label={t("monitor.gpu")} value={gpuValue} hint={sample?.gpu_status === "available" ? t("monitor.gpuHint") : sample?.gpu_status === "measuring" ? t("monitor.awaitingSample") : t("monitor.gpuUnavailable")} percent={gpu} icon="gpu" ariaLabel={t("monitor.cardAria", { label: t("monitor.gpu"), value: gpuValue })} />
         </div>
       );
     },
@@ -124,15 +131,17 @@ export const MONITOR_WIDGETS: MonitorWidget[] = [
     defaultEnabled: true,
     render: ({ history, t }) => {
       const cpuValues = history.map((item) => clampPercent(item.cpu_percent));
+      const gpuValues = history.map((item) => clampPercent(item.gpu_percent));
       const ramValues = history.map((item) => usagePercent(item.ram_used_bytes, item.ram_total_bytes));
       const cpuLatest = [...cpuValues].reverse().find((value) => value != null);
       const ramLatest = [...ramValues].reverse().find((value) => value != null);
-      const hasData = cpuValues.some((value) => value != null) || ramValues.some((value) => value != null);
+      const gpuLatest = [...gpuValues].reverse().find((value) => value != null);
+      const hasData = cpuValues.some((value) => value != null) || ramValues.some((value) => value != null) || gpuValues.some((value) => value != null);
       return (
         <article className="monitor-card chart-card">
           <div className="monitor-card-head">
             <div><h3>{t("monitor.chartTitle")}</h3><p>{t("monitor.chartSubtitle")}</p></div>
-            <div className="chart-legend"><span className="cpu"><i />{t("monitor.legendCpu", { value: cpuLatest == null ? "—" : Math.round(cpuLatest) + "%" })}</span><span className="ram"><i />{t("monitor.legendRam", { value: ramLatest == null ? "—" : Math.round(ramLatest) + "%" })}</span></div>
+            <div className="chart-legend"><span className="cpu"><i />{t("monitor.legendCpu", { value: cpuLatest == null ? "—" : Math.round(cpuLatest) + "%" })}</span><span className="ram"><i />{t("monitor.legendRam", { value: ramLatest == null ? "—" : Math.round(ramLatest) + "%" })}</span><span className="gpu"><i />{t("monitor.legendGpu", { value: gpuLatest == null ? "—" : Math.round(gpuLatest) + "%" })}</span></div>
           </div>
           {hasData ? (
             <div className="chart-wrap" aria-label={t("monitor.chartAria")}>
@@ -140,6 +149,7 @@ export const MONITOR_WIDGETS: MonitorWidget[] = [
               <svg viewBox="0 0 600 140" preserveAspectRatio="none" role="img">
                 <line x1="0" y1="0" x2="600" y2="0" /><line x1="0" y1="70" x2="600" y2="70" /><line x1="0" y1="140" x2="600" y2="140" />
                 <path className="spark-ram" d={sparklinePath(ramValues, 600, 140)} />
+                <path className="spark-gpu" d={sparklinePath(gpuValues, 600, 140)} />
                 <path className="spark-cpu" d={sparklinePath(cpuValues, 600, 140)} />
               </svg>
             </div>

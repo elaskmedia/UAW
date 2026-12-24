@@ -1,14 +1,16 @@
+use crate::db::Database;
 use crate::security::StorageRoot;
 use reqwest::blocking::Client;
 use reqwest::header::CONTENT_TYPE;
 use reqwest::Url;
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::RwLock;
-use std::time::Duration;
+use std::sync::{Mutex, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_COMFY_OUTPUTS: usize = 32;
 const MAX_COMFY_OUTPUT_BYTES: u64 = 50 * 1024 * 1024;
@@ -30,11 +32,27 @@ pub struct ComfyOutputCollection {
     pub warnings: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ComfyJobView {
+    pub id: i64,
+    pub label: String,
+    pub status: String,
+    pub prompt_id: Option<String>,
+    pub outputs: Option<Value>,
+    pub error: Option<String>,
+    pub attempts: i64,
+    pub created_at_unix_ms: i64,
+    pub started_at_unix_ms: Option<i64>,
+    pub finished_at_unix_ms: Option<i64>,
+    pub updated_at_unix_ms: i64,
+}
+
 pub struct ComfyService {
     endpoint: RwLock<Option<Url>>,
     default_endpoint: Option<Url>,
     client: Client,
     storage: Option<StorageRoot>,
+    jobs: Option<Mutex<Connection>>,
 }
 
 impl ComfyService {
@@ -63,11 +81,28 @@ impl ComfyService {
             .timeout(Duration::from_secs(120))
             .build()
             .map_err(|error| error.to_string())?;
+        let jobs = if let Some(root) = storage.as_ref() {
+            let database_path = root
+                .resolve_for_write(Path::new("metadata/uaw.db"))
+                .map_err(|error| error.to_string())?;
+            Database::open(&database_path).map_err(|error| error.to_string())?;
+            let connection = Connection::open(&database_path).map_err(|error| error.to_string())?;
+            connection
+                .busy_timeout(Duration::from_secs(5))
+                .map_err(|error| error.to_string())?;
+            connection
+                .execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")
+                .map_err(|error| error.to_string())?;
+            Some(Mutex::new(connection))
+        } else {
+            None
+        };
         Ok(Self {
             default_endpoint: endpoint.clone(),
             endpoint: RwLock::new(endpoint),
             client,
             storage,
+            jobs,
         })
     }
 
@@ -96,6 +131,437 @@ impl ComfyService {
         if let Ok(mut current) = self.endpoint.write() {
             *current = self.default_endpoint.clone();
         }
+    }
+
+    /// Adds a workflow to the durable local queue. Submitting only persists the
+    /// request; the background worker sends it when ComfyUI is ready.
+    pub fn enqueue_job(
+        &self,
+        label: Option<&str>,
+        workflow: Value,
+    ) -> Result<ComfyJobView, String> {
+        if !workflow.is_object() {
+            return Err("ComfyUI workflow must be a JSON object".to_owned());
+        }
+        let workflow_json = workflow.to_string();
+        if workflow_json.len() as u64 > MAX_COMFY_JSON_BYTES {
+            return Err("workflow exceeds the 4 MB limit".to_owned());
+        }
+        let label = label
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("Генерация изображения")
+            .chars()
+            .take(120)
+            .collect::<String>();
+        let connection = self.jobs()?;
+        let connection = connection
+            .lock()
+            .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+        let now = now_ms();
+        connection
+            .execute(
+                "INSERT INTO comfy_jobs(label,workflow_json,status,created_at_unix_ms,updated_at_unix_ms) \
+                 VALUES(?1,?2,'queued',?3,?3)",
+                params![label, workflow_json, now],
+            )
+            .map_err(|error| error.to_string())?;
+        let id = connection.last_insert_rowid();
+        drop(connection);
+        self.get_job(id)
+    }
+
+    pub fn list_jobs(&self, limit: u32) -> Result<Vec<ComfyJobView>, String> {
+        let limit = limit.clamp(1, 200) as i64;
+        let ids = {
+            let connection = self.jobs()?;
+            let connection = connection
+                .lock()
+                .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+            let mut statement = connection
+                .prepare("SELECT id FROM comfy_jobs ORDER BY id DESC LIMIT ?1")
+                .map_err(|error| error.to_string())?;
+            let ids = statement
+                .query_map(params![limit], |row| row.get::<_, i64>(0))
+                .map_err(|error| error.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?;
+            ids
+        };
+        ids.into_iter().map(|id| self.get_job(id)).collect()
+    }
+
+    pub fn get_job(&self, id: i64) -> Result<ComfyJobView, String> {
+        let connection = self.jobs()?;
+        let connection = connection
+            .lock()
+            .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+        connection
+            .query_row(
+                "SELECT id,label,status,prompt_id,outputs_json,error,attempts, \
+                 created_at_unix_ms,started_at_unix_ms,finished_at_unix_ms,updated_at_unix_ms \
+                 FROM comfy_jobs WHERE id=?1",
+                params![id],
+                |row| {
+                    let outputs: Option<String> = row.get(4)?;
+                    Ok(ComfyJobView {
+                        id: row.get(0)?,
+                        label: row.get(1)?,
+                        status: row.get(2)?,
+                        prompt_id: row.get(3)?,
+                        outputs: outputs.and_then(|value| serde_json::from_str(&value).ok()),
+                        error: row.get(5)?,
+                        attempts: row.get(6)?,
+                        created_at_unix_ms: row.get(7)?,
+                        started_at_unix_ms: row.get(8)?,
+                        finished_at_unix_ms: row.get(9)?,
+                        updated_at_unix_ms: row.get(10)?,
+                    })
+                },
+            )
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn cancel_job(&self, id: i64) -> Result<ComfyJobView, String> {
+        let job = self.get_job(id)?;
+        if matches!(job.status.as_str(), "completed" | "failed" | "cancelled") {
+            return Ok(job);
+        }
+        if matches!(job.status.as_str(), "submitted" | "running") && job.prompt_id.is_some() {
+            self.interrupt()?;
+        }
+        let connection = self.jobs()?;
+        let connection = connection
+            .lock()
+            .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+        let now = now_ms();
+        connection
+            .execute(
+                "UPDATE comfy_jobs SET status='cancelled',error=?,finished_at_unix_ms=?, \
+                 updated_at_unix_ms=? WHERE id=? AND status IN ('queued','submitted','running')",
+                params!["Отменено пользователем", now, now, id],
+            )
+            .map_err(|error| error.to_string())?;
+        drop(connection);
+        self.get_job(id)
+    }
+
+    pub fn retry_job(&self, id: i64) -> Result<ComfyJobView, String> {
+        let workflow_json: String = {
+            let connection = self.jobs()?;
+            let connection = connection
+                .lock()
+                .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+            connection
+                .query_row(
+                    "SELECT workflow_json FROM comfy_jobs WHERE id=?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?
+        };
+        let workflow: Value =
+            serde_json::from_str(&workflow_json).map_err(|error| error.to_string())?;
+        let label = format!("{} · повтор", self.get_job(id)?.label);
+        self.enqueue_job(Some(&label), workflow)
+    }
+
+    /// Advances the durable queue by one step. It is intentionally safe to call
+    /// periodically: only one submitted job is polled and only one queued job is
+    /// claimed at a time for a local ComfyUI instance.
+    pub fn process_queue_once(&self) -> Result<(), String> {
+        if self.jobs.is_none() || !self.endpoint_available() {
+            return Ok(());
+        }
+        let active = {
+            let connection = self.jobs()?;
+            let connection = connection
+                .lock()
+                .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+            connection
+                .query_row(
+                    "SELECT id FROM comfy_jobs WHERE status IN ('submitted','running') \
+                     ORDER BY id LIMIT 1",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?
+        };
+        if let Some(id) = active {
+            if let Err(error) = self.poll_job(id) {
+                let _ = self.set_job_error(id, &error);
+            }
+            return Ok(());
+        }
+        let queued = {
+            let connection = self.jobs()?;
+            let connection = connection
+                .lock()
+                .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+            let now = now_ms();
+            connection
+                .query_row(
+                    "SELECT id FROM comfy_jobs WHERE status='queued' AND next_attempt_at_unix_ms<=?1 \
+                     ORDER BY id LIMIT 1",
+                    params![now],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?
+        };
+        if let Some(id) = queued {
+            self.submit_queued_job(id)?;
+        }
+        Ok(())
+    }
+
+    fn submit_queued_job(&self, id: i64) -> Result<(), String> {
+        let workflow_json: String = {
+            let connection = self.jobs()?;
+            let connection = connection
+                .lock()
+                .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+            let now = now_ms();
+            connection
+                .execute(
+                    "UPDATE comfy_jobs SET status='submitted',attempts=attempts+1, \
+                     started_at_unix_ms=COALESCE(started_at_unix_ms,?),error=NULL, \
+                     updated_at_unix_ms=? WHERE id=? AND status='queued'",
+                    params![now, now, id],
+                )
+                .map_err(|error| error.to_string())?;
+            connection
+                .query_row(
+                    "SELECT workflow_json FROM comfy_jobs WHERE id=?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?
+        };
+        let workflow: Value =
+            serde_json::from_str(&workflow_json).map_err(|error| error.to_string())?;
+        match self.submit(workflow) {
+            Ok(response) => {
+                let prompt_id = response
+                    .get("prompt_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "ComfyUI response has no prompt_id".to_owned())?;
+                let connection = self.jobs()?;
+                let connection = connection
+                    .lock()
+                    .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+                connection
+                    .execute(
+                        "UPDATE comfy_jobs SET prompt_id=?,status='submitted',error=NULL, \
+                         updated_at_unix_ms=? WHERE id=?",
+                        params![prompt_id, now_ms(), id],
+                    )
+                    .map_err(|error| error.to_string())?;
+                Ok(())
+            }
+            Err(error) => {
+                let attempts = self.get_job(id).map(|job| job.attempts).unwrap_or(99);
+                let connection = self.jobs()?;
+                let connection = connection
+                    .lock()
+                    .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+                let now = now_ms();
+                if attempts < 3 {
+                    connection
+                        .execute(
+                            "UPDATE comfy_jobs SET status='queued',error=?,next_attempt_at_unix_ms=?, \
+                             updated_at_unix_ms=? WHERE id=?",
+                            params![error, now + 2_000 * attempts, now, id],
+                        )
+                        .map_err(|db| db.to_string())?;
+                } else {
+                    connection
+                        .execute(
+                            "UPDATE comfy_jobs SET status='failed',error=?,finished_at_unix_ms=?, \
+                             updated_at_unix_ms=? WHERE id=?",
+                            params![error, now, now, id],
+                        )
+                        .map_err(|db| db.to_string())?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn poll_job(&self, id: i64) -> Result<(), String> {
+        let job = self.get_job(id)?;
+        let Some(prompt_id) = job.prompt_id.as_deref() else {
+            return self.requeue_lost_job(id, "У задания нет идентификатора ComfyUI");
+        };
+        let history = self.history(prompt_id)?;
+        if let Some(entry) = history.get(prompt_id).filter(|value| value.is_object()) {
+            let completed = entry
+                .pointer("/status/completed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let error = history_error(entry);
+            if completed {
+                let (outputs, collection_error) = match self.collect_outputs(prompt_id) {
+                    Ok(value) => (
+                        Some(serde_json::to_value(value).map_err(|e| e.to_string())?),
+                        None,
+                    ),
+                    Err(error) => (None, Some(error)),
+                };
+                let connection = self.jobs()?;
+                let connection = connection
+                    .lock()
+                    .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+                let now = now_ms();
+                connection
+                    .execute(
+                        "UPDATE comfy_jobs SET status='completed',outputs_json=?,error=?, \
+                         missing_checks=0,finished_at_unix_ms=?,updated_at_unix_ms=? WHERE id=?",
+                        params![
+                            outputs.map(|value| value.to_string()),
+                            collection_error,
+                            now,
+                            now,
+                            id
+                        ],
+                    )
+                    .map_err(|error| error.to_string())?;
+                return Ok(());
+            }
+            if let Some(error) = error {
+                return self.finish_failed_job(id, &error);
+            }
+            let connection = self.jobs()?;
+            let connection = connection
+                .lock()
+                .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+            connection
+                .execute(
+                    "UPDATE comfy_jobs SET status='running',missing_checks=0,error=NULL, \
+                     updated_at_unix_ms=? WHERE id=?",
+                    params![now_ms(), id],
+                )
+                .map_err(|error| error.to_string())?;
+            return Ok(());
+        }
+        let snapshot = self.queue()?;
+        if contains_prompt(&snapshot, prompt_id) {
+            let connection = self.jobs()?;
+            let connection = connection
+                .lock()
+                .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+            connection
+                .execute(
+                    "UPDATE comfy_jobs SET missing_checks=0,error=NULL,updated_at_unix_ms=? WHERE id=?",
+                    params![now_ms(), id],
+                )
+                .map_err(|error| error.to_string())?;
+            return Ok(());
+        }
+        let misses = job_missing_checks(self, id)? + 1;
+        if misses >= 3 {
+            self.finish_failed_job(
+                id,
+                "ComfyUI перезапускался во время генерации, и задание больше не найдено. Его можно повторить из истории.",
+            )
+        } else {
+            let connection = self.jobs()?;
+            let connection = connection
+                .lock()
+                .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+            connection
+                .execute(
+                    "UPDATE comfy_jobs SET missing_checks=?,error=?,updated_at_unix_ms=? WHERE id=?",
+                    params![
+                        misses,
+                        "Проверяем восстановление задания в очереди ComfyUI…",
+                        now_ms(),
+                        id
+                    ],
+                )
+                .map_err(|error| error.to_string())?;
+            Ok(())
+        }
+    }
+
+    pub fn collect_job(&self, id: i64) -> Result<ComfyJobView, String> {
+        let job = self.get_job(id)?;
+        let prompt_id = job
+            .prompt_id
+            .as_deref()
+            .ok_or_else(|| "У задания ещё нет результата ComfyUI.".to_owned())?;
+        let outputs = self.collect_outputs(prompt_id)?;
+        let connection = self.jobs()?;
+        let connection = connection
+            .lock()
+            .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+        connection
+            .execute(
+                "UPDATE comfy_jobs SET outputs_json=?,error=NULL,updated_at_unix_ms=? WHERE id=?",
+                params![json!(outputs).to_string(), now_ms(), id],
+            )
+            .map_err(|error| error.to_string())?;
+        drop(connection);
+        self.get_job(id)
+    }
+
+    fn jobs(&self) -> Result<&Mutex<Connection>, String> {
+        self.jobs
+            .as_ref()
+            .ok_or_else(|| "ComfyUI output storage is not configured for queue history".to_owned())
+    }
+
+    fn endpoint_available(&self) -> bool {
+        self.endpoint
+            .read()
+            .map(|value| value.is_some())
+            .unwrap_or(false)
+    }
+
+    fn set_job_error(&self, id: i64, error: &str) -> Result<(), String> {
+        let connection = self.jobs()?;
+        let connection = connection
+            .lock()
+            .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+        connection
+            .execute(
+                "UPDATE comfy_jobs SET error=?,updated_at_unix_ms=? WHERE id=? AND status IN ('submitted','running')",
+                params![error, now_ms(), id],
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    fn requeue_lost_job(&self, id: i64, error: &str) -> Result<(), String> {
+        let connection = self.jobs()?;
+        let connection = connection
+            .lock()
+            .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+        connection
+            .execute(
+                "UPDATE comfy_jobs SET status='failed',error=?,finished_at_unix_ms=?, \
+                 updated_at_unix_ms=? WHERE id=?",
+                params![error, now_ms(), now_ms(), id],
+            )
+            .map_err(|value| value.to_string())?;
+        Ok(())
+    }
+
+    fn finish_failed_job(&self, id: i64, error: &str) -> Result<(), String> {
+        let connection = self.jobs()?;
+        let connection = connection
+            .lock()
+            .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+        let now = now_ms();
+        connection
+            .execute(
+                "UPDATE comfy_jobs SET status='failed',error=?,finished_at_unix_ms=?, \
+                 updated_at_unix_ms=? WHERE id=?",
+                params![error, now, now, id],
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(())
     }
 
     pub fn system_stats(&self) -> Result<Value, String> {
@@ -374,6 +840,67 @@ fn parse_comfy_json(
     serde_json::from_slice(&bytes).map_err(|error| format!("invalid ComfyUI response: {error}"))
 }
 
+fn history_error(entry: &Value) -> Option<String> {
+    if entry
+        .pointer("/status/messages")
+        .and_then(Value::as_array)
+        .is_some_and(|messages| {
+            messages.iter().any(|message| {
+                message
+                    .get(0)
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kind == "execution_error")
+            })
+        })
+    {
+        let detail = entry
+            .pointer("/status/messages")
+            .and_then(Value::as_array)
+            .and_then(|messages| {
+                messages.iter().find_map(|message| {
+                    message
+                        .get(1)
+                        .and_then(|value| value.get("exception_message"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+            });
+        return Some(detail.unwrap_or_else(|| "ComfyUI сообщил об ошибке выполнения".to_owned()));
+    }
+    (entry.get("status_str").and_then(Value::as_str) == Some("error"))
+        .then(|| "ComfyUI сообщил об ошибке выполнения".to_owned())
+}
+
+fn contains_prompt(value: &Value, prompt_id: &str) -> bool {
+    match value {
+        Value::String(value) => value == prompt_id,
+        Value::Array(items) => items.iter().any(|item| contains_prompt(item, prompt_id)),
+        Value::Object(items) => items.values().any(|item| contains_prompt(item, prompt_id)),
+        _ => false,
+    }
+}
+
+fn job_missing_checks(service: &ComfyService, id: i64) -> Result<i64, String> {
+    let connection = service.jobs()?;
+    let connection = connection
+        .lock()
+        .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+    connection
+        .query_row(
+            "SELECT missing_checks FROM comfy_jobs WHERE id=?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 fn validate_prompt_id(prompt_id: &str) -> Result<(), String> {
     if prompt_id.is_empty()
         || prompt_id.len() > 128
@@ -539,5 +1066,94 @@ mod tests {
         assert_eq!(collected.warnings.len(), 1);
         assert!(collected.warnings[0].contains("output filename"));
         assert!(!root.join("media/comfy/prompt-1/escape.png").exists());
+    }
+
+    #[test]
+    fn queued_workflows_persist_advance_and_finish_once() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for index in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let read = stream.read(&mut buffer).unwrap();
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let line = String::from_utf8_lossy(&request)
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .to_owned();
+                if index == 3 {
+                    assert!(line.starts_with("GET /view?"));
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 8\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    stream.write_all(b"\x89PNG\r\n\x1a\n").unwrap();
+                    continue;
+                }
+                let body = if index == 0 {
+                    assert!(line.starts_with("POST /prompt "));
+                    json!({"prompt_id":"prompt-queue-1"}).to_string()
+                } else {
+                    assert!(line.starts_with("GET /history/prompt-queue-1 "));
+                    json!({
+                        "prompt-queue-1": {
+                            "outputs": {"1": {"images": [{"filename": "result.png", "subfolder": "", "type": "output"}]}},
+                            "status": {"completed": true, "status_str": "success"}
+                        }
+                    })
+                    .to_string()
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+
+        let directory = tempdir().unwrap();
+        let root = directory.path().join("data");
+        let endpoint = validate_endpoint(&format!("http://{address}")).unwrap();
+        let service = ComfyService::with_storage(Some(endpoint), &root).unwrap();
+        let queued = service
+            .enqueue_job(
+                Some("Тестовая генерация"),
+                json!({"1": {"class_type": "SaveImage"}}),
+            )
+            .unwrap();
+        assert_eq!(queued.status, "queued");
+        service.process_queue_once().unwrap();
+        let submitted = service.get_job(queued.id).unwrap();
+        assert_eq!(submitted.status, "submitted");
+        assert_eq!(submitted.prompt_id.as_deref(), Some("prompt-queue-1"));
+        service.process_queue_once().unwrap();
+        let completed = service.get_job(queued.id).unwrap();
+        assert_eq!(completed.status, "completed");
+        assert!(completed.outputs.is_some(), "{:?}", completed.error);
+        server.join().unwrap();
+
+        let restarted = ComfyService::with_storage(None, &root).unwrap();
+        assert_eq!(restarted.list_jobs(10).unwrap().len(), 1);
+        let repeated = restarted.retry_job(queued.id).unwrap();
+        assert_eq!(repeated.status, "queued");
+        assert_eq!(
+            restarted.cancel_job(repeated.id).unwrap().status,
+            "cancelled"
+        );
     }
 }

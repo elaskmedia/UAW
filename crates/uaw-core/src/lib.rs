@@ -11,6 +11,7 @@ pub mod hardware;
 pub mod hardware_profile;
 pub mod installer;
 pub mod logging;
+pub mod maintenance;
 pub mod mcp;
 pub mod media;
 pub mod offline_packs;
@@ -97,6 +98,13 @@ impl P0Application {
             .open_append_file(Path::new("logs/core.jsonl"))
             .map_err(|error| format!("unsafe log path: {error}"))?;
         let logger = StructuredLogger::from_file(log_file, &config.log_level);
+        let maintenance = crate::maintenance::run_startup_cleanup(root);
+        logger.log(
+            "info",
+            "rust-core",
+            "maintenance.completed",
+            json!(maintenance),
+        );
         logger.log(
             "info",
             "rust-core",

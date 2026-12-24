@@ -18,6 +18,10 @@ pub struct AgentTaskView {
     pub plan: Value,
     pub result: Option<Value>,
     pub error: Option<String>,
+    pub mode: String,
+    pub provider_id: Option<i64>,
+    pub recovery_count: i64,
+    pub recovery_pending: bool,
     pub checkpoints: Vec<Value>,
     pub created_at_unix_ms: i64,
     pub updated_at_unix_ms: i64,
@@ -42,6 +46,20 @@ struct ActiveTask {
     token: Arc<AtomicBool>,
     conversation_id: Option<i64>,
 }
+
+type AgentTaskRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<i64>,
+    i64,
+    bool,
+    i64,
+    i64,
+);
 
 impl AgentService {
     pub fn open(
@@ -71,40 +89,141 @@ impl AgentService {
                 .connection
                 .lock()
                 .map_err(|_| "agent lock poisoned".to_owned())?;
+            let now = now_ms();
+            // Planning requests are recoverable because the original goal, mode and
+            // provider are part of the durable task row.  We deliberately keep
+            // planning/side-effect work out of open(): startup must remain responsive
+            // even when a local or cloud provider is temporarily unavailable.
             connection
                 .execute(
-                    "UPDATE agent_tasks SET status='failed',error=?,updated_at_unix_ms=? WHERE status='planning'",
+                    "UPDATE agent_tasks SET status='failed',error=?,recovery_count=recovery_count+1, \
+                     recovery_pending=1,last_attempt_at_unix_ms=?,updated_at_unix_ms=? \
+                     WHERE status='planning'",
                     params![
-                        "application stopped while planning; create a new task to retry",
-                        now_ms()
+                        "Приложение было закрыто во время планирования. План восстановится автоматически.",
+                        now,
+                        now
+                    ],
+                )
+                .map_err(|error| error.to_string())?;
+            connection
+                .execute(
+                    "UPDATE agent_tasks SET status='planned',error=?,recovery_count=recovery_count+1, \
+                     recovery_pending=1,last_attempt_at_unix_ms=?,updated_at_unix_ms=? \
+                     WHERE status IN ('planned','running')",
+                    params![
+                        "Задача была прервана перезапуском и продолжит выполнение с последней завершённой операции.",
+                        now,
+                        now
+                    ],
+                )
+                .map_err(|error| error.to_string())?;
+            // Approval objects live only in memory in ToolGateway.  Re-running the
+            // interrupted step asks for confirmation again instead of pretending
+            // that a stale approval can still authorize a side effect.
+            connection
+                .execute(
+                    "UPDATE agent_tasks SET status='planned',error=?,recovery_count=recovery_count+1, \
+                     recovery_pending=1,last_attempt_at_unix_ms=?,updated_at_unix_ms=? \
+                     WHERE status='awaiting_confirmation'",
+                    params![
+                        "Подтверждение после перезапуска запросится заново. Подтверждённые ранее действия не повторяются.",
+                        now,
+                        now
                     ],
                 )
                 .map_err(|error| error.to_string())?;
         }
-        let recover_ids = {
-            let connection = service
+        Ok(service)
+    }
+
+    /// Resumes interrupted work on a named background thread.  A single worker
+    /// keeps recovery deterministic and prevents many failed tasks from opening
+    /// competing provider requests at once.
+    pub fn recover_in_background(self: &Arc<Self>) {
+        let ids = {
+            let Ok(connection) = self.connection.lock() else {
+                return;
+            };
+            let Ok(mut statement) = connection
+                .prepare("SELECT id FROM agent_tasks WHERE recovery_pending=1 ORDER BY id")
+            else {
+                return;
+            };
+            statement
+                .query_map([], |row| row.get::<_, i64>(0))
+                .ok()
+                .map(|rows| rows.filter_map(Result::ok).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let service = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("uaw-task-recovery".to_owned())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(800));
+                for id in ids {
+                    let _ = service.recover_task(id);
+                }
+            });
+    }
+
+    fn recover_task(self: &Arc<Self>, id: i64) -> Result<(), String> {
+        let claimed = {
+            let connection = self
                 .connection
                 .lock()
                 .map_err(|_| "agent lock poisoned".to_owned())?;
-            let mut statement = connection
-                .prepare(
-                    "SELECT id FROM agent_tasks WHERE status IN ('planned','running') ORDER BY id",
+            connection
+                .execute(
+                    "UPDATE agent_tasks SET recovery_pending=0 WHERE id=?1 AND recovery_pending=1",
+                    params![id],
                 )
-                .map_err(|error| error.to_string())?;
-            let rows = statement
-                .query_map([], |row| row.get::<_, i64>(0))
                 .map_err(|error| error.to_string())?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| error.to_string())?;
-            rows
         };
-        for id in recover_ids {
-            let start = service.next_step(id).unwrap_or(0);
-            if let Err(error) = service.run(id, start) {
-                let _ = service.update_status(id, "failed", None, Some(&error));
-            }
+        if claimed == 0 {
+            return Ok(());
         }
-        Ok(service)
+        let task = self.get(id)?;
+        if matches!(task.status.as_str(), "completed" | "cancelled") {
+            return Ok(());
+        }
+        let has_steps = task
+            .plan
+            .get("steps")
+            .and_then(Value::as_array)
+            .is_some_and(|steps| !steps.is_empty());
+        if has_steps {
+            let token = self.register_active(id)?;
+            let next = match self.next_step(id) {
+                Ok(next) => next,
+                Err(error) => {
+                    self.release_active(id, &token);
+                    return Err(error);
+                }
+            };
+            let _ = self.run_claimed(id, next, token);
+            Ok(())
+        } else {
+            let token = self.register_active(id)?;
+            self.mark_planning(id)?;
+            let input = CreateAgentTaskInput {
+                goal: task.goal,
+                mode: if task.mode == "cloud" {
+                    ChatMode::Cloud
+                } else {
+                    ChatMode::Local
+                },
+                provider_id: task.provider_id,
+            };
+            if let Err(error) = self.plan_and_execute_inner(id, input, &token) {
+                let _ = self.update_status(id, "failed", None, Some(&error));
+            }
+            self.release_active(id, &token);
+            Ok(())
+        }
     }
 
     /// Persists a task and returns it immediately. Planning may then proceed in a
@@ -114,7 +233,7 @@ impl AgentService {
         if goal.is_empty() || goal.len() > 20_000 {
             return Err("task goal must contain 1..20000 bytes".to_owned());
         }
-        self.selected_provider_id(&input)?;
+        let provider_id = Some(self.selected_provider_id(&input)?);
         let id = {
             let connection = self
                 .connection
@@ -123,8 +242,8 @@ impl AgentService {
             let now = now_ms();
             connection
                 .execute(
-                    "INSERT INTO agent_tasks(goal,status,plan_json,created_at_unix_ms,updated_at_unix_ms) VALUES(?1,'planning','{\"steps\":[]}',?2,?2)",
-                    params![goal, now],
+                    "INSERT INTO agent_tasks(goal,status,plan_json,mode,provider_id,last_attempt_at_unix_ms,created_at_unix_ms,updated_at_unix_ms) VALUES(?1,'planning','{\"steps\":[]}',?2,?3,?4,?4,?4)",
+                    params![goal, mode_name(input.mode), provider_id, now],
                 )
                 .map_err(|error| error.to_string())?;
             connection.last_insert_rowid()
@@ -150,37 +269,21 @@ impl AgentService {
             .lock()
             .map_err(|_| "cancel lock poisoned".to_owned())?
             .get(&id)
-            .map(|active| Arc::clone(&active.token));
-        let result = match token {
-            Some(token) => self.plan_and_execute_inner(id, input, &token),
-            None => Err("task is not registered for planning".to_owned()),
-        };
+            .map(|active| Arc::clone(&active.token))
+            .ok_or_else(|| "task is not registered for planning".to_owned())?;
+        let result = self.plan_and_execute_inner(id, input, &token);
         if let Err(error) = result {
-            let cancelled = self
-                .cancellations
-                .lock()
-                .ok()
-                .and_then(|map| {
-                    map.get(&id)
-                        .map(|active| active.token.load(Ordering::SeqCst))
-                })
-                .unwrap_or(false);
+            let cancelled = token.load(Ordering::SeqCst);
             if cancelled {
                 let _ = self.update_status(id, "cancelled", None, Some("cancelled by user"));
-                if let Ok(mut map) = self.cancellations.lock() {
-                    map.remove(&id);
-                }
+                self.release_active(id, &token);
                 return Ok(());
             }
             let _ = self.update_status(id, "failed", None, Some(&error));
-            if let Ok(mut map) = self.cancellations.lock() {
-                map.remove(&id);
-            }
+            self.release_active(id, &token);
             return Err(error);
         }
-        if let Ok(mut map) = self.cancellations.lock() {
-            map.remove(&id);
-        }
+        self.release_active(id, &token);
         Ok(())
     }
 
@@ -238,7 +341,7 @@ impl AgentService {
         }
         let plan = parse_plan(&response.assistant_message.content)?;
         self.set_plan(id, &plan)?;
-        self.run_with_token(id, 0, Arc::clone(token)).map(|_| ())
+        self.run_claimed(id, 0, Arc::clone(token)).map(|_| ())
     }
 
     pub fn list(&self) -> Result<Vec<AgentTaskView>, String> {
@@ -265,7 +368,7 @@ impl AgentService {
             .connection
             .lock()
             .map_err(|_| "agent lock poisoned".to_owned())?;
-        let (goal, status, plan_json, result, error, created, updated): (String,String,String,Option<String>,Option<String>,i64,i64) = connection.query_row("SELECT goal,status,plan_json,result,error,created_at_unix_ms,updated_at_unix_ms FROM agent_tasks WHERE id=?1", params![id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?))).map_err(|error| error.to_string())?;
+        let (goal, status, plan_json, result, error, mode, provider_id, recovery_count, recovery_pending, created, updated): AgentTaskRow = connection.query_row("SELECT goal,status,plan_json,result,error,mode,provider_id,recovery_count,recovery_pending,created_at_unix_ms,updated_at_unix_ms FROM agent_tasks WHERE id=?1", params![id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?,row.get(7)?,row.get(8)?,row.get(9)?,row.get(10)?))).map_err(|error| error.to_string())?;
         let mut statement = connection
             .prepare("SELECT state_json FROM agent_checkpoints WHERE task_id=?1 ORDER BY id")
             .map_err(|error| error.to_string())?;
@@ -282,6 +385,10 @@ impl AgentService {
             plan: serde_json::from_str(&plan_json).unwrap_or(Value::Null),
             result: result.and_then(|value| serde_json::from_str(&value).ok()),
             error,
+            mode,
+            provider_id,
+            recovery_count,
+            recovery_pending,
             checkpoints,
             created_at_unix_ms: created,
             updated_at_unix_ms: updated,
@@ -307,7 +414,7 @@ impl AgentService {
     pub fn resume(&self, id: i64) -> Result<AgentTaskView, String> {
         let task = self.get(id)?;
         if !matches!(task.status.as_str(), "failed" | "running" | "planned") {
-            return Err("only failed, running or planned tasks can be resumed".to_owned());
+            return Err("Продолжить можно только остановленную или ожидающую задачу.".to_owned());
         }
         if task
             .plan
@@ -315,10 +422,59 @@ impl AgentService {
             .and_then(Value::as_array)
             .is_none_or(Vec::is_empty)
         {
-            return Err("task has no persisted plan to resume".to_owned());
+            return Err("У задачи нет сохранённого плана. Повторите планирование.".to_owned());
         }
+        let token = self.register_active(id)?;
         let start = self.next_step(id)?;
-        self.run(id, start)
+        self.run_claimed(id, start, token)
+    }
+
+    /// Repeats only planning using the original goal/mode/provider. Tool side
+    /// effects are never replayed by this operation.
+    pub fn retry_planning(self: &Arc<Self>, id: i64) -> Result<AgentTaskView, String> {
+        let task = self.get(id)?;
+        if task.status != "failed"
+            || task
+                .plan
+                .get("steps")
+                .and_then(Value::as_array)
+                .is_some_and(|steps| !steps.is_empty())
+        {
+            return Err(
+                "Повторить планирование можно только для задачи без готового плана.".to_owned(),
+            );
+        }
+        let token = self.register_active(id)?;
+        if let Err(error) = self.mark_planning(id) {
+            self.release_active(id, &token);
+            return Err(error);
+        }
+        let input = CreateAgentTaskInput {
+            goal: task.goal,
+            mode: if task.mode == "cloud" {
+                ChatMode::Cloud
+            } else {
+                ChatMode::Local
+            },
+            provider_id: task.provider_id,
+        };
+        let service = Arc::clone(self);
+        let worker_token = Arc::clone(&token);
+        let worker = std::thread::Builder::new()
+            .name(format!("uaw-task-plan-{id}"))
+            .spawn(move || {
+                if let Err(error) = service.plan_and_execute_inner(id, input, &worker_token) {
+                    let _ = service.update_status(id, "failed", None, Some(&error));
+                }
+                service.release_active(id, &worker_token);
+            });
+        if let Err(error) = worker {
+            self.release_active(id, &token);
+            let message = format!("Не удалось запустить планирование: {error}");
+            let _ = self.update_status(id, "failed", None, Some(&message));
+            return Err(message);
+        }
+        self.get(id)
     }
 
     pub fn confirm(&self, id: i64, approve: bool) -> Result<AgentTaskView, String> {
@@ -333,33 +489,51 @@ impl AgentService {
             self.update_status(id, "cancelled", None, Some("operation rejected by user"))?;
             return self.get(id);
         }
-        self.run(id, step_index + 1)
+        let token = self.register_active(id)?;
+        self.run_claimed(id, step_index + 1, token)
     }
 
-    fn run(&self, id: i64, start_index: usize) -> Result<AgentTaskView, String> {
-        self.run_with_token(id, start_index, Arc::new(AtomicBool::new(false)))
+    fn register_active(&self, id: i64) -> Result<Arc<AtomicBool>, String> {
+        let mut cancellations = self
+            .cancellations
+            .lock()
+            .map_err(|_| "cancel lock poisoned".to_owned())?;
+        if cancellations.contains_key(&id) {
+            return Err("Задача уже выполняется или ожидает ответа.".to_owned());
+        }
+        let token = Arc::new(AtomicBool::new(false));
+        cancellations.insert(
+            id,
+            ActiveTask {
+                token: Arc::clone(&token),
+                conversation_id: None,
+            },
+        );
+        Ok(token)
     }
 
-    fn run_with_token(
+    fn release_active(&self, id: i64, token: &Arc<AtomicBool>) {
+        if let Ok(mut cancellations) = self.cancellations.lock() {
+            if cancellations
+                .get(&id)
+                .is_some_and(|active| Arc::ptr_eq(&active.token, token))
+            {
+                cancellations.remove(&id);
+            }
+        }
+    }
+
+    fn run_claimed(
         &self,
         id: i64,
         start_index: usize,
         token: Arc<AtomicBool>,
     ) -> Result<AgentTaskView, String> {
-        self.cancellations
-            .lock()
-            .map_err(|_| "cancel lock poisoned".to_owned())?
-            .insert(
-                id,
-                ActiveTask {
-                    token: Arc::clone(&token),
-                    conversation_id: None,
-                },
-            );
         let result = self.run_steps(id, start_index, &token);
-        if let Ok(mut cancellations) = self.cancellations.lock() {
-            cancellations.remove(&id);
+        if let Err(error) = &result {
+            let _ = self.update_status(id, "failed", None, Some(error));
         }
+        self.release_active(id, &token);
         result
     }
 
@@ -387,7 +561,7 @@ impl AgentService {
                 return self.get(id);
             }
             let input = decode_step(step)?;
-            match self.invoke_with_retry(input.clone()) {
+            match self.invoke_with_retry(id, input.clone()) {
                 Ok(outcome) if outcome.status == "completed" => {
                     let value = json!({"step":index,"status":"completed","result":outcome.result});
                     self.checkpoint(id, index, value.clone())?;
@@ -436,6 +610,7 @@ impl AgentService {
 
     fn invoke_with_retry(
         &self,
+        id: i64,
         input: InvokeToolInput,
     ) -> Result<crate::tools::ToolOutcome, String> {
         let attempts = if matches!(input.tool.as_str(), "project.list" | "project.read_text") {
@@ -444,18 +619,23 @@ impl AgentService {
             1
         };
         let mut last_error = String::new();
+        let mut completed_attempts = 0usize;
         for attempt in 0..attempts {
+            completed_attempts = attempt + 1;
+            let _ = self.touch_attempt(id);
             match self.gateway.invoke(input.clone()) {
                 Ok(outcome) => return Ok(outcome),
                 Err(error) => {
                     last_error = error;
                     if attempt + 1 < attempts {
-                        std::thread::sleep(Duration::from_millis(100));
+                        std::thread::sleep(Duration::from_millis(200u64 << attempt));
                     }
                 }
             }
         }
-        Err(last_error)
+        Err(format!(
+            "Операция не удалась после {completed_attempts} попыток: {last_error}"
+        ))
     }
 
     fn next_step(&self, id: i64) -> Result<usize, String> {
@@ -519,6 +699,38 @@ impl AgentService {
         Ok(())
     }
 
+    fn mark_planning(&self, id: i64) -> Result<(), String> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| "agent lock poisoned".to_owned())?;
+        let changed = connection
+            .execute(
+                "UPDATE agent_tasks SET status='planning',error=NULL,recovery_pending=0, \
+                 last_attempt_at_unix_ms=?,updated_at_unix_ms=? WHERE id=?",
+                params![now_ms(), now_ms(), id],
+            )
+            .map_err(|error| error.to_string())?;
+        if changed == 0 {
+            return Err("task not found while preparing planning".to_owned());
+        }
+        Ok(())
+    }
+
+    fn touch_attempt(&self, id: i64) -> Result<(), String> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| "agent lock poisoned".to_owned())?;
+        connection
+            .execute(
+                "UPDATE agent_tasks SET last_attempt_at_unix_ms=?,updated_at_unix_ms=? WHERE id=?",
+                params![now_ms(), now_ms(), id],
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
     fn update_status(
         &self,
         id: i64,
@@ -530,7 +742,7 @@ impl AgentService {
             .connection
             .lock()
             .map_err(|_| "agent lock poisoned".to_owned())?;
-        connection.execute("UPDATE agent_tasks SET status=?1,result=COALESCE(?2,result),error=?3,updated_at_unix_ms=?4 WHERE id=?5", params![status,result.map(|value| value.to_string()),error,now_ms(),id]).map_err(|error| error.to_string())?;
+        connection.execute("UPDATE agent_tasks SET status=?1,result=COALESCE(?2,result),error=?3,recovery_pending=0,updated_at_unix_ms=?4 WHERE id=?5", params![status,result.map(|value| value.to_string()),error,now_ms(),id]).map_err(|error| error.to_string())?;
         Ok(())
     }
 }
@@ -623,7 +835,7 @@ mod tests {
     }
 
     #[test]
-    fn planning_task_is_visible_cancellable_and_stale_planning_is_not_resumed() {
+    fn interrupted_planning_keeps_retry_context_and_is_not_run_during_open() {
         let directory = tempdir().unwrap();
         let root = directory.path().join("data");
         Database::open(&root.join("metadata/uaw.db")).unwrap();
@@ -660,10 +872,28 @@ mod tests {
         let reopened = AgentService::open(&root, gateway, p1).unwrap();
         let stale = reopened.get(stale.id).unwrap();
         assert_eq!(stale.status, "failed");
+        assert_eq!(stale.mode, "local");
+        assert!(stale.provider_id.is_some());
+        assert!(stale.recovery_pending);
+        assert_eq!(stale.recovery_count, 1);
         assert!(stale
             .error
             .as_deref()
-            .is_some_and(|error| error.contains("stopped while planning")));
+            .is_some_and(|error| error.contains("План восстановится")));
         assert!(reopened.resume(stale.id).is_err());
+    }
+
+    #[test]
+    fn a_task_cannot_be_claimed_by_two_workers_at_once() {
+        let directory = tempdir().unwrap();
+        let root = directory.path().join("data");
+        Database::open(&root.join("metadata/uaw.db")).unwrap();
+        let p1 = Arc::new(P1Service::open(&root).unwrap());
+        let gateway = Arc::new(ToolGateway::open(&root).unwrap());
+        let service = AgentService::open(&root, gateway, p1).unwrap();
+        let token = service.register_active(7).unwrap();
+        assert!(service.register_active(7).is_err());
+        service.release_active(7, &token);
+        assert!(service.register_active(7).is_ok());
     }
 }

@@ -1,9 +1,11 @@
 use crate::security::StorageRoot;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -14,6 +16,7 @@ pub struct DocumentInfo {
     pub path: String,
     pub format: String,
     pub bytes: u64,
+    pub modified_at_unix_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -22,6 +25,33 @@ pub struct DocumentContent {
     pub format: String,
     pub text: String,
     pub metadata: Value,
+    pub revision: String,
+    pub modified_at_unix_ms: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SaveDocumentInput {
+    pub path: String,
+    pub title: String,
+    pub content: String,
+    pub sheets: Option<Vec<Vec<Vec<String>>>>,
+    /// SHA-256 of the bytes that were opened. It prevents silently replacing a
+    /// document that another operation changed after it was loaded.
+    pub expected_revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DocumentHistoryEntry {
+    pub revision: String,
+    pub bytes: u64,
+    pub created_at_unix_ms: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RestoreDocumentInput {
+    pub path: String,
+    pub revision: String,
+    pub expected_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -37,6 +67,8 @@ pub struct CreateDocumentInput {
 pub struct ConvertDocumentInput {
     pub source: String,
     pub destination: String,
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 pub struct DocumentService {
@@ -48,7 +80,9 @@ impl DocumentService {
         let root = StorageRoot::create(storage_root).map_err(|error| error.to_string())?;
         root.create_dir_all(Path::new("documents"))
             .map_err(|error| format!("create documents root: {error}"))?;
-        Ok(Self { root })
+        let service = Self { root };
+        service.recover_interrupted_writes()?;
+        Ok(service)
     }
 
     pub fn list(&self) -> Result<Vec<DocumentInfo>, String> {
@@ -64,6 +98,10 @@ impl DocumentService {
             }
             for entry in fs::read_dir(&current).map_err(|error| error.to_string())? {
                 let entry = entry.map_err(|error| error.to_string())?;
+                let entry_name = entry.file_name().to_string_lossy().to_string();
+                if entry_name.starts_with('.') {
+                    continue;
+                }
                 let metadata =
                     fs::symlink_metadata(entry.path()).map_err(|error| error.to_string())?;
                 if is_reparse(&metadata) {
@@ -90,6 +128,7 @@ impl DocumentService {
                     path: slash_path(relative),
                     format: extension,
                     bytes: metadata.len(),
+                    modified_at_unix_ms: modified_ms(&metadata),
                 });
             }
         }
@@ -101,30 +140,52 @@ impl DocumentService {
         let relative = safe_relative(&input.path)?;
         let format = DocumentFormat::from_path(&relative)
             .ok_or_else(|| "unsupported document extension".to_owned())?;
-        let bytes = match format {
-            DocumentFormat::Txt => input.content.as_bytes().to_vec(),
-            DocumentFormat::Markdown => {
-                format!("# {}\n\n{}\n", input.title.trim(), input.content).into_bytes()
+        let bytes = build_document_bytes(
+            format,
+            &input.title,
+            &input.content,
+            input.sheets.as_deref(),
+        )?;
+        verify_built_document(format, &bytes)?;
+        self.write_atomic(&relative, &bytes, true)?;
+        self.read(&slash_path(&relative))
+    }
+
+    /// Saves an edited document. Existing files require the revision returned
+    /// by read(); this turns a concurrent change into a visible conflict rather
+    /// than silently discarding either version.
+    pub fn save(&self, input: SaveDocumentInput) -> Result<DocumentContent, String> {
+        let relative = safe_relative(&input.path)?;
+        let format = DocumentFormat::from_path(&relative)
+            .ok_or_else(|| "unsupported document extension".to_owned())?;
+        let safe = self
+            .root
+            .resolve_for_read(&document_relative(&relative))
+            .ok()
+            .filter(|path| path.is_file());
+        if let Some(path) = &safe {
+            let current = fs::read(path).map_err(|error| error.to_string())?;
+            let current_revision = sha256_hex(&current);
+            match input.expected_revision.as_deref() {
+                Some(expected) if expected == current_revision => {}
+                Some(_) => {
+                    return Err("Документ изменился после открытия. Откройте его заново, чтобы не потерять чужие правки.".to_owned())
+                }
+                None => {
+                    return Err("Для изменения существующего документа нужна его текущая ревизия.".to_owned())
+                }
             }
-            DocumentFormat::Docx => build_docx(&input.title, &input.content)?,
-            DocumentFormat::Odt => build_odf(
-                "application/vnd.oasis.opendocument.text",
-                &input.title,
-                &input.content,
-                OdfKind::Text,
-            )?,
-            DocumentFormat::Xlsx => {
-                build_xlsx(input.sheets.as_deref(), &input.title, &input.content)?
-            }
-            DocumentFormat::Ods => {
-                build_ods(input.sheets.as_deref(), &input.title, &input.content)?
-            }
-            DocumentFormat::Pptx => build_pptx(&input.title, &input.content)?,
-            DocumentFormat::Odp => build_odp(&input.title, &input.content)?,
-            DocumentFormat::Csv => build_csv(input.sheets.as_deref(), &input.content)?,
-            DocumentFormat::Pdf => build_pdf(&input.title, &input.content)?,
-        };
-        self.write(&relative, &bytes)?;
+        } else if input.expected_revision.is_some() {
+            return Err("Документ был удалён после открытия.".to_owned());
+        }
+        let bytes = build_document_bytes(
+            format,
+            &input.title,
+            &input.content,
+            input.sheets.as_deref(),
+        )?;
+        verify_built_document(format, &bytes)?;
+        self.write_atomic(&relative, &bytes, true)?;
         self.read(&slash_path(&relative))
     }
 
@@ -146,7 +207,9 @@ impl DocumentService {
             path: slash_path(&relative),
             format: format.name().to_owned(),
             text,
-            metadata: json!({"bytes": metadata.len(), "details": details}),
+            metadata: json!({"bytes": metadata.len(), "details": details, "format": format.name()}),
+            revision: sha256_hex(&bytes),
+            modified_at_unix_ms: modified_ms(&metadata),
         })
     }
 
@@ -162,6 +225,17 @@ impl DocumentService {
             .file_stem()
             .and_then(|value| value.to_str())
             .unwrap_or("UAW document");
+        if self
+            .root
+            .resolve_for_read(&document_relative(&destination))
+            .is_ok_and(|path| path.exists())
+            && !input.overwrite
+        {
+            return Err(
+                "Файл назначения уже существует. Выберите другое имя или разрешите замену."
+                    .to_owned(),
+            );
+        }
         self.create(CreateDocumentInput {
             path: slash_path(&destination),
             title: title.to_owned(),
@@ -170,13 +244,88 @@ impl DocumentService {
         })
     }
 
+    pub fn history(&self, path: &str) -> Result<Vec<DocumentHistoryEntry>, String> {
+        let relative = safe_relative(path)?;
+        let directory = self.documents_root()?.join(".history").join(&relative);
+        if !directory.is_dir() {
+            return Ok(vec![]);
+        }
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let metadata = fs::symlink_metadata(entry.path()).map_err(|error| error.to_string())?;
+            if !metadata.is_file() || is_reparse(&metadata) {
+                continue;
+            }
+            let bytes = fs::read(entry.path()).map_err(|error| error.to_string())?;
+            entries.push(DocumentHistoryEntry {
+                revision: sha256_hex(&bytes),
+                bytes: metadata.len(),
+                created_at_unix_ms: modified_ms(&metadata),
+            });
+        }
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.created_at_unix_ms));
+        Ok(entries)
+    }
+
+    pub fn restore(&self, input: RestoreDocumentInput) -> Result<DocumentContent, String> {
+        let relative = safe_relative(&input.path)?;
+        let format = DocumentFormat::from_path(&relative)
+            .ok_or_else(|| "unsupported document extension".to_owned())?;
+        let current = self.read(&slash_path(&relative))?;
+        if input.expected_revision.as_deref() != Some(current.revision.as_str()) {
+            return Err(
+                "Документ изменился после открытия. Обновите его перед восстановлением версии."
+                    .to_owned(),
+            );
+        }
+        let directory = self.documents_root()?.join(".history").join(&relative);
+        let bytes = fs::read_dir(&directory)
+            .map_err(|error| format!("История документа недоступна: {error}"))?
+            .filter_map(Result::ok)
+            .find_map(|entry| {
+                let bytes = fs::read(entry.path()).ok()?;
+                (sha256_hex(&bytes) == input.revision).then_some(bytes)
+            })
+            .ok_or_else(|| "Выбранная версия документа не найдена.".to_owned())?;
+        verify_built_document(format, &bytes)?;
+        self.write_atomic(&relative, &bytes, true)?;
+        self.read(&slash_path(&relative))
+    }
+
+    pub fn delete(&self, path: &str) -> Result<(), String> {
+        let relative = safe_relative(path)?;
+        let safe = self
+            .root
+            .resolve_for_write(&document_relative(&relative))
+            .map_err(|error| format!("unsafe document path: {error}"))?;
+        let metadata = fs::symlink_metadata(&safe).map_err(|error| error.to_string())?;
+        if !metadata.is_file() || is_reparse(&metadata) {
+            return Err("Удалить можно только обычный документ.".to_owned());
+        }
+        let trash = self
+            .documents_root()?
+            .join(".trash")
+            .join(now_ms().to_string())
+            .join(&relative);
+        if let Some(parent) = trash.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        fs::rename(&safe, &trash).map_err(|error| error.to_string())
+    }
+
     fn documents_root(&self) -> Result<PathBuf, String> {
         self.root
             .resolve_for_read(Path::new("documents"))
             .map_err(|error| error.to_string())
     }
 
-    fn write(&self, relative: &Path, bytes: &[u8]) -> Result<(), String> {
+    fn write_atomic(
+        &self,
+        relative: &Path,
+        bytes: &[u8],
+        keep_history: bool,
+    ) -> Result<(), String> {
         let safe = self
             .root
             .resolve_for_write(&document_relative(relative))
@@ -184,24 +333,116 @@ impl DocumentService {
         if let Some(parent) = safe.parent() {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        let temporary = safe.with_extension("uaw-tmp");
-        fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
+        let name = safe
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or_else(|| "document file name is not valid UTF-8".to_owned())?;
+        let parent = safe
+            .parent()
+            .ok_or_else(|| "document has no parent directory".to_owned())?;
+        let backup = parent.join(format!(".{name}.uaw-old"));
+        if backup.exists() {
+            if safe.exists() {
+                let _ = fs::remove_file(&backup);
+            } else {
+                fs::rename(&backup, &safe).map_err(|error| error.to_string())?;
+            }
+        }
+        if keep_history && safe.exists() {
+            let previous = fs::read(&safe).map_err(|error| error.to_string())?;
+            self.archive_version(relative, &previous)?;
+        }
+        let temporary = parent.join(format!(
+            ".{name}.uaw-tmp-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        {
+            let mut file = fs::File::create(&temporary).map_err(|error| error.to_string())?;
+            file.write_all(bytes).map_err(|error| error.to_string())?;
+            file.sync_all().map_err(|error| error.to_string())?;
+        }
         if safe.exists() {
-            let backup = safe.with_extension("uaw-old");
             fs::rename(&safe, &backup).map_err(|error| error.to_string())?;
-            match fs::rename(&temporary, &safe) {
-                Ok(()) => {
-                    let _ = fs::remove_file(backup);
-                    Ok(())
+            if let Err(error) = fs::rename(&temporary, &safe) {
+                let _ = fs::rename(&backup, &safe);
+                let _ = fs::remove_file(&temporary);
+                return Err(error.to_string());
+            }
+            let _ = fs::remove_file(backup);
+        } else if let Err(error) = fs::rename(&temporary, &safe) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error.to_string());
+        }
+        Ok(())
+    }
+
+    fn archive_version(&self, relative: &Path, bytes: &[u8]) -> Result<(), String> {
+        let directory = self.documents_root()?.join(".history").join(relative);
+        fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+        let name = relative
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("document");
+        let revision = sha256_hex(bytes);
+        let mut target = directory.join(format!("{:020}-{}-{}", now_ms(), &revision[..12], name));
+        let mut suffix = 1u32;
+        while target.exists() {
+            target = directory.join(format!(
+                "{:020}-{}-{}-{}",
+                now_ms(),
+                &revision[..12],
+                suffix,
+                name
+            ));
+            suffix += 1;
+        }
+        fs::write(&target, bytes).map_err(|error| error.to_string())?;
+        let mut versions = fs::read_dir(&directory)
+            .map_err(|error| error.to_string())?
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let metadata = entry.metadata().ok()?;
+                metadata
+                    .is_file()
+                    .then_some((entry.path(), modified_ms(&metadata)))
+            })
+            .collect::<Vec<_>>();
+        versions.sort_by_key(|version| std::cmp::Reverse(version.1));
+        for (path, _) in versions.into_iter().skip(10) {
+            let _ = fs::remove_file(path);
+        }
+        Ok(())
+    }
+
+    fn recover_interrupted_writes(&self) -> Result<(), String> {
+        let mut pending = vec![self.documents_root()?];
+        while let Some(directory) = pending.pop() {
+            for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
+                let entry = entry.map_err(|error| error.to_string())?;
+                let name = entry.file_name().to_string_lossy().to_string();
+                if entry.path().is_dir() {
+                    if name != ".history" && name != ".trash" {
+                        pending.push(entry.path());
+                    }
+                    continue;
                 }
-                Err(error) => {
-                    let _ = fs::rename(&backup, &safe);
-                    Err(error.to_string())
+                if let Some(original) = name
+                    .strip_prefix('.')
+                    .and_then(|value| value.strip_suffix(".uaw-old"))
+                {
+                    let target = directory.join(original);
+                    if target.exists() {
+                        let _ = fs::remove_file(entry.path());
+                    } else {
+                        fs::rename(entry.path(), target).map_err(|error| error.to_string())?;
+                    }
+                } else if name.starts_with('.') && name.contains(".uaw-tmp-") {
+                    let _ = fs::remove_file(entry.path());
                 }
             }
-        } else {
-            fs::rename(&temporary, &safe).map_err(|error| error.to_string())
         }
+        Ok(())
     }
 }
 
@@ -743,6 +984,61 @@ fn column_name(mut index: usize) -> String {
     }
     name
 }
+
+fn build_document_bytes(
+    format: DocumentFormat,
+    title: &str,
+    content: &str,
+    sheets: Option<&[Vec<Vec<String>>]>,
+) -> Result<Vec<u8>, String> {
+    match format {
+        DocumentFormat::Txt => Ok(content.as_bytes().to_vec()),
+        DocumentFormat::Markdown => Ok(format!("# {}\n\n{}\n", title.trim(), content).into_bytes()),
+        DocumentFormat::Docx => build_docx(title, content),
+        DocumentFormat::Odt => build_odf(
+            "application/vnd.oasis.opendocument.text",
+            title,
+            content,
+            OdfKind::Text,
+        ),
+        DocumentFormat::Xlsx => build_xlsx(sheets, title, content),
+        DocumentFormat::Ods => build_ods(sheets, title, content),
+        DocumentFormat::Pptx => build_pptx(title, content),
+        DocumentFormat::Odp => build_odp(title, content),
+        DocumentFormat::Csv => build_csv(sheets, content),
+        DocumentFormat::Pdf => build_pdf(title, content),
+    }
+}
+
+fn verify_built_document(format: DocumentFormat, bytes: &[u8]) -> Result<(), String> {
+    extract(format, bytes)
+        .map(|_| ())
+        .map_err(|error| format!("Не удалось проверить созданный документ: {error}"))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn modified_ms(metadata: &fs::Metadata) -> i64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 fn safe_relative(value: &str) -> Result<PathBuf, String> {
     if value.contains('\0') {
         return Err("path contains NUL".to_owned());
@@ -848,9 +1144,81 @@ mod tests {
             .convert(ConvertDocumentInput {
                 source: "source.docx".into(),
                 destination: "export.md".into(),
+                overwrite: false,
             })
             .unwrap();
         assert!(converted.text.contains("Body text"));
         assert!(service.read("../metadata/uaw.db").is_err());
+    }
+
+    #[test]
+    fn edits_use_revisions_history_and_recoverable_delete() {
+        let directory = tempdir().unwrap();
+        let service = DocumentService::open(directory.path()).unwrap();
+        let first = service
+            .create(CreateDocumentInput {
+                path: "notes/plan.txt".into(),
+                title: "План".into(),
+                content: "Первая версия".into(),
+                sheets: None,
+            })
+            .unwrap();
+        let saved = service
+            .save(SaveDocumentInput {
+                path: first.path.clone(),
+                title: "План".into(),
+                content: "Вторая версия".into(),
+                sheets: None,
+                expected_revision: Some(first.revision.clone()),
+            })
+            .unwrap();
+        assert_eq!(saved.text, "Вторая версия");
+        assert!(service
+            .save(SaveDocumentInput {
+                path: first.path.clone(),
+                title: "План".into(),
+                content: "Устаревшая запись".into(),
+                sheets: None,
+                expected_revision: Some(first.revision.clone()),
+            })
+            .is_err());
+        let history = service.history(&first.path).unwrap();
+        assert_eq!(history.len(), 1);
+        let restored = service
+            .restore(RestoreDocumentInput {
+                path: first.path.clone(),
+                revision: history[0].revision.clone(),
+                expected_revision: Some(saved.revision.clone()),
+            })
+            .unwrap();
+        assert_eq!(restored.text, "Первая версия");
+        service.delete(&first.path).unwrap();
+        assert!(service.list().unwrap().is_empty());
+        assert!(service.read(&first.path).is_err());
+    }
+
+    #[test]
+    fn interrupted_atomic_replace_is_restored_before_first_read() {
+        let directory = tempdir().unwrap();
+        let service = DocumentService::open(directory.path()).unwrap();
+        let created = service
+            .create(CreateDocumentInput {
+                path: "recovered.txt".into(),
+                title: "".into(),
+                content: "previous".into(),
+                sheets: None,
+            })
+            .unwrap();
+        let documents = directory.path().join("documents");
+        std::fs::rename(
+            documents.join("recovered.txt"),
+            documents.join(".recovered.txt.uaw-old"),
+        )
+        .unwrap();
+        std::fs::write(documents.join(".recovered.txt.uaw-tmp-1"), b"partial").unwrap();
+        drop(service);
+        let reopened = DocumentService::open(directory.path()).unwrap();
+        assert_eq!(reopened.read(&created.path).unwrap().text, "previous");
+        assert!(!documents.join(".recovered.txt.uaw-tmp-1").exists());
     }
 }

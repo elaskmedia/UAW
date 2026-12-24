@@ -75,12 +75,13 @@ type ToolView = { name: string; description: string; permission: string };
 type ToolPermissionMode = "read_only" | "confirm" | "auto_project";
 type ToolOutcome = { status: string; approval_id: string | null; message: string; result: unknown };
 type ToolAudit = { id: number; tool: string; target_path: string | null; status: string; detail: string | null; created_at_unix_ms: number };
-type DocumentInfo = { path: string; format: string; bytes: number };
-type DocumentContent = { path: string; format: string; text: string; metadata: unknown };
+type DocumentInfo = { path: string; format: string; bytes: number; modified_at_unix_ms: number };
+type DocumentContent = { path: string; format: string; text: string; metadata: unknown; revision: string; modified_at_unix_ms: number };
+type DocumentHistoryEntry = { revision: string; bytes: number; created_at_unix_ms: number };
 type ProjectEntry = { name: string; directory: boolean; bytes: number };
 type ProjectEditor = { path: string; original: string; isNew: boolean };
 type McpServer = { id: number; name: string; command: string; args: string[]; enabled: boolean };
-type AgentTask = { id: number; goal: string; status: string; plan: unknown; result: unknown; error: string | null; checkpoints: unknown[]; created_at_unix_ms: number; updated_at_unix_ms: number };
+type AgentTask = { id: number; goal: string; status: string; plan: unknown; result: unknown; error: string | null; mode: string; provider_id: number | null; recovery_count: number; recovery_pending: boolean; checkpoints: unknown[]; created_at_unix_ms: number; updated_at_unix_ms: number };
 type DataStatus = "available" | "partial" | "unavailable";
 type HardwareReport = {
   os_name: string;
@@ -154,6 +155,20 @@ type EngineCheck = { id: string; installed: boolean; executable: string | null; 
 type Toast = { id: number; tone: NotificationTone; title: string; message?: string };
 type MediaCapability = { available: boolean; executable: string | null; version: string | null };
 type ComfyCapability = { available: boolean; endpoint: string | null; scope: string };
+type ComfyOutputFile = { relative_path: string; node_id: string; content_type: string; bytes: number };
+type ComfyJob = {
+  id: number;
+  label: string;
+  status: "queued" | "submitted" | "running" | "completed" | "failed" | "cancelled";
+  prompt_id: string | null;
+  outputs: { files?: ComfyOutputFile[]; warnings?: string[] } | null;
+  error: string | null;
+  attempts: number;
+  created_at_unix_ms: number;
+  started_at_unix_ms: number | null;
+  finished_at_unix_ms: number | null;
+  updated_at_unix_ms: number;
+};
 type BackupSummary = {
   id: string;
   created_at_unix_ms: number;
@@ -259,6 +274,8 @@ const CLOUD_PRESETS: Record<string, { name: string; base_url: string; model: str
 
 const PERMISSION_MODES: ToolPermissionMode[] = ["confirm", "auto_project", "read_only"];
 
+const ensureArray = <T,>(value: unknown): T[] => Array.isArray(value) ? value as T[] : [];
+
 function App() {
   const { t, locale, setLocale, language, localeTag } = useI18n();
   const formatSize = (bytes: number) => (bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(1)} ${t("unit.gb")}` : `${Math.round(bytes / 1048576)} ${t("unit.mb")}`);
@@ -309,6 +326,16 @@ function App() {
     measured: t("basis.measured"), partial: t("basis.partial"), insufficient: t("basis.insufficient"),
   };
   const engineLifecycleLabel = (status: EngineLifecycle) => t(`engines.lifecycle.${status}`);
+  const taskStatusLabel = (status: string) => t(`tasks.status.${status}`);
+  const taskHasSteps = (task: AgentTask) => {
+    const plan = task.plan as { steps?: unknown } | null;
+    return Array.isArray(plan?.steps) && plan.steps.length > 0;
+  };
+  const taskPendingDetail = (task: AgentTask) => {
+    const checkpoint = [...task.checkpoints].reverse().find((item) => (item as { status?: string })?.status === "awaiting_confirmation") as { input?: { tool?: string; path?: string | null } } | undefined;
+    return checkpoint?.input?.tool ? `${checkpoint.input.tool}${checkpoint.input.path ? ` · ${checkpoint.input.path}` : ""}` : "";
+  };
+  const comfyJobStatusLabel = (status: ComfyJob["status"]) => t(`comfyQueue.status.${status}`);
   const permissionModeLabel = (mode: ToolPermissionMode) => t(`permissions.mode.${mode}`);
   const permissionBadgeLabel = (permission: string) => permission === "allow"
     ? t("permissions.badge.allow")
@@ -348,6 +375,7 @@ function App() {
   const [documentTitle, setDocumentTitle] = useState(() => t("docs.defaultTitle"));
   const [documentText, setDocumentText] = useState("");
   const [openedDocument, setOpenedDocument] = useState<DocumentContent | null>(null);
+  const [documentHistory, setDocumentHistory] = useState<DocumentHistoryEntry[]>([]);
   const [projectEntries, setProjectEntries] = useState<ProjectEntry[]>([]);
   const [projectFolder, setProjectFolder] = useState("");
   const [projectBusy, setProjectBusy] = useState<string | null>(null);
@@ -379,8 +407,8 @@ function App() {
   const [mediaResult, setMediaResult] = useState("");
   const [comfyCapability, setComfyCapability] = useState<ComfyCapability | null>(null);
   const [comfyWorkflow, setComfyWorkflow] = useState('{"1":{"class_type":"UNETLoader","inputs":{}}}');
-  const [comfyPromptId, setComfyPromptId] = useState("");
-  const [comfyResult, setComfyResult] = useState("");
+  const [comfyLabel, setComfyLabel] = useState("");
+  const [comfyJobs, setComfyJobs] = useState<ComfyJob[]>([]);
   const [modelSource, setModelSource] = useState("input.glb");
   const [modelDestination, setModelDestination] = useState("output.stl");
   const [modelResult, setModelResult] = useState("");
@@ -476,20 +504,22 @@ function App() {
   }, [selectedId]);
 
   useEffect(() => {
-    void invoke<DocumentInfo[]>("p3_list_documents").then(setDocuments).catch(() => undefined);
-    void invoke<McpServer[]>("p2_list_mcp").then(setMcpServers).catch(() => undefined);
-    void invoke<AgentTask[]>("p2_list_tasks").then((items) => applyTasks(items, false)).catch(() => undefined);
-    void invoke<EngineStatus[]>("p4_engines").then(setEngines).catch(() => undefined);
+    void invoke<DocumentInfo[]>("p3_list_documents").then((items) => setDocuments(ensureArray<DocumentInfo>(items))).catch(() => undefined);
+    void invoke<McpServer[]>("p2_list_mcp").then((items) => setMcpServers(ensureArray<McpServer>(items))).catch(() => undefined);
+    void invoke<AgentTask[]>("p2_list_tasks").then((items) => applyTasks(ensureArray<AgentTask>(items), false)).catch(() => undefined);
+    void invoke<EngineStatus[]>("p4_engines").then((items) => setEngines(ensureArray<EngineStatus>(items))).catch(() => undefined);
     void invoke<MediaCapability>("p4_media_capability").then(setMediaCapability).catch(() => undefined);
     void invoke<ComfyCapability>("p5_comfy_capability").then(setComfyCapability).catch(() => undefined);
+    void invoke<ComfyJob[]>("p5_comfy_jobs", { limit: 30 }).then((items) => setComfyJobs(ensureArray<ComfyJob>(items))).catch(() => undefined);
     void invoke<EngineRuntimeStatus>("p4_comfy_engine_status").then(setComfyRuntime).catch(() => undefined);
-    void invoke<ComponentSpec[]>("p5_components_catalog").then(setComponentCatalog).catch(() => undefined);
+    void invoke<ComponentSpec[]>("p5_components_catalog").then((items) => setComponentCatalog(ensureArray<ComponentSpec>(items))).catch(() => undefined);
     void invoke<ComponentState[]>("p5_component_states").then((items) => setComponentStates(Array.isArray(items) ? items : [])).catch(() => undefined);
   }, [applyTasks]);
 
   useEffect(() => {
     const refresh = () => {
-      void invoke<AgentTask[]>("p2_list_tasks").then((items) => applyTasks(items)).catch(() => undefined);
+      void invoke<AgentTask[]>("p2_list_tasks").then((items) => applyTasks(ensureArray<AgentTask>(items))).catch(() => undefined);
+      void invoke<ComfyJob[]>("p5_comfy_jobs", { limit: 30 }).then((items) => setComfyJobs(ensureArray<ComfyJob>(items))).catch(() => undefined);
       void invoke<EngineRuntimeStatus>("p4_comfy_engine_status").then((status) => {
         setComfyRuntime(status);
         void invoke<ComfyCapability>("p5_comfy_capability").then(setComfyCapability).catch(() => undefined);
@@ -656,7 +686,7 @@ function App() {
 
   async function bootstrap() {
     try {
-      const [providerList, conversationList, generation, toolList, audit, storedPermissionMode] = await Promise.all([
+      const [providerItems, conversationItems, generation, toolItems, auditItems, storedPermissionMode] = await Promise.all([
         invoke<Provider[]>("p1_list_providers"),
         invoke<Conversation[]>("p1_list_conversations"),
         invoke<GenerationSettings>("p1_generation_settings"),
@@ -664,6 +694,10 @@ function App() {
         invoke<ToolAudit[]>("p2_tool_history"),
         invoke<ToolPermissionMode>("p2_permission_mode"),
       ]);
+      const providerList = ensureArray<Provider>(providerItems);
+      const conversationList = ensureArray<Conversation>(conversationItems);
+      const toolList = ensureArray<ToolView>(toolItems);
+      const audit = ensureArray<ToolAudit>(auditItems);
       setProviders(providerList);
       setConversations(conversationList);
       setGlobalGeneration(generation);
@@ -682,7 +716,7 @@ function App() {
 
   async function refreshBackups(reportError = true) {
     try {
-      setBackups(await invoke<BackupSummary[]>("backup_list"));
+      setBackups(ensureArray<BackupSummary>(await invoke("backup_list")));
     } catch (reason) {
       if (reportError) setError(String(reason));
     }
@@ -697,7 +731,7 @@ function App() {
     setOfflinePackCancelRequested(false);
     setBusyAction("offline-pack-scan");
     try {
-      const candidates = await invoke<OfflinePackCandidate[]>("offline_pack_candidates");
+      const candidates = ensureArray<OfflinePackCandidate>(await invoke("offline_pack_candidates"));
       setOfflinePackDialog({
         kind: "export",
         candidates,
@@ -838,7 +872,7 @@ function App() {
       await refreshEngineState(false, true);
       try {
         const states = await invoke<ComponentState[]>("p5_component_states");
-        setComponentStates(states);
+        setComponentStates(ensureArray<ComponentState>(states));
       } catch {
         // The installed component state will refresh on the next page update.
       }
@@ -1079,7 +1113,7 @@ function App() {
     setAttachments([]);
     setError(null);
     try {
-      setMessages(await invoke<Message[]>("p1_messages", { conversationId: id }));
+      setMessages(ensureArray<Message>(await invoke("p1_messages", { conversationId: id })));
     } catch (reason) { setError(String(reason)); }
   }
 
@@ -1178,7 +1212,7 @@ function App() {
       });
       setInput("");
       setAttachments([]);
-      setMessages(await invoke<Message[]>("p1_messages", { conversationId: conversation.id }));
+      setMessages(ensureArray<Message>(await invoke("p1_messages", { conversationId: conversation.id })));
       await refreshConversations();
       if (document.hidden || !document.hasFocus()) {
         notify("success", t("notify.generationCompleteTitle"), conversation.model);
@@ -1186,7 +1220,7 @@ function App() {
     } catch (reason) {
       setError(String(reason));
       notify("error", t("notify.chatErrorTitle"), String(reason));
-      try { setMessages(await invoke<Message[]>("p1_messages", { conversationId: conversation.id })); } catch { /* shown above */ }
+      try { setMessages(ensureArray<Message>(await invoke("p1_messages", { conversationId: conversation.id }))); } catch { /* shown above */ }
     } finally { setStreaming(false); setStreamingText(""); }
   }
 
@@ -1290,8 +1324,8 @@ function App() {
     try {
       const saved = await invoke<ToolPermissionMode>("p2_set_permission_mode", { mode });
       setPermissionMode(saved);
-      setTools(await invoke<ToolView[]>("p2_list_tools"));
-      setToolAudit(await invoke<ToolAudit[]>("p2_tool_history"));
+      setTools(ensureArray<ToolView>(await invoke("p2_list_tools")));
+      setToolAudit(ensureArray<ToolAudit>(await invoke("p2_tool_history")));
       setNotice(t("permissions.saved"));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
@@ -1305,7 +1339,7 @@ function App() {
       });
       if (outcome.status === "confirmation_required") setPendingTool(outcome);
       else setToolResult(JSON.stringify(outcome, null, 2));
-      setToolAudit(await invoke<ToolAudit[]>("p2_tool_history"));
+      setToolAudit(ensureArray<ToolAudit>(await invoke("p2_tool_history")));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
@@ -1316,20 +1350,30 @@ function App() {
     try {
       const outcome = await invoke<ToolOutcome>("p2_confirm_tool", { approvalId: pendingTool.approval_id, approve });
       setToolResult(JSON.stringify(outcome, null, 2)); setPendingTool(null);
-      setToolAudit(await invoke<ToolAudit[]>("p2_tool_history"));
+      setToolAudit(ensureArray<ToolAudit>(await invoke("p2_tool_history")));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
 
   async function createDocument() {
-    setBusyAction("document-create"); setError(null); setNotice(null);
+    setBusyAction("document-save"); setError(null); setNotice(null);
     try {
-      const created = await invoke<DocumentContent>("p3_create_document", {
-        input: { path: documentPath, title: documentTitle, content: documentText, sheets: null },
+      const editing = openedDocument?.path === documentPath.trim();
+      const saved = await invoke<DocumentContent>("p3_save_document", {
+        input: {
+          path: documentPath.trim(),
+          title: documentTitle,
+          content: documentText,
+          sheets: null,
+          expected_revision: editing ? openedDocument?.revision ?? null : null,
+        },
       });
-      setOpenedDocument(created);
-      setDocuments(await invoke<DocumentInfo[]>("p3_list_documents"));
-      setNotice(t("msg.docCreated", { path: created.path }));
+      setOpenedDocument(saved);
+      setDocumentPath(saved.path);
+      setDocumentText(saved.text);
+      setDocuments(ensureArray<DocumentInfo>(await invoke("p3_list_documents")));
+      setDocumentHistory(ensureArray<DocumentHistoryEntry>(await invoke("p3_document_history", { path: saved.path })));
+      setNotice(t(editing ? "msg.docSaved" : "msg.docCreated", { path: saved.path }));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
@@ -1338,7 +1382,37 @@ function App() {
     setBusyAction(`document-open-${path}`); setError(null);
     try {
       const opened = await invoke<DocumentContent>("p3_read_document", { path });
-      setOpenedDocument(opened); setDocumentPath(opened.path); setDocumentText(opened.text);
+      const stem = opened.path.split("/").pop()?.replace(/\.[^.]+$/, "") ?? opened.path;
+      setOpenedDocument(opened); setDocumentPath(opened.path); setDocumentTitle(stem); setDocumentText(opened.text);
+      setDocumentHistory(ensureArray<DocumentHistoryEntry>(await invoke("p3_document_history", { path: opened.path })));
+    } catch (reason) { setError(String(reason)); }
+    finally { setBusyAction(null); }
+  }
+
+  async function restoreDocument(revision: string) {
+    if (!openedDocument) return;
+    if (!window.confirm(t("docs.confirmRestore"))) return;
+    setBusyAction("document-restore"); setError(null); setNotice(null);
+    try {
+      const restored = await invoke<DocumentContent>("p3_restore_document", {
+        input: { path: openedDocument.path, revision, expected_revision: openedDocument.revision },
+      });
+      setOpenedDocument(restored); setDocumentText(restored.text);
+      setDocuments(ensureArray<DocumentInfo>(await invoke("p3_list_documents")));
+      setDocumentHistory(ensureArray<DocumentHistoryEntry>(await invoke("p3_document_history", { path: restored.path })));
+      setNotice(t("msg.docRestored", { path: restored.path }));
+    } catch (reason) { setError(String(reason)); }
+    finally { setBusyAction(null); }
+  }
+
+  async function deleteDocument(path: string) {
+    if (!window.confirm(t("docs.confirmDelete", { path }))) return;
+    setBusyAction(`document-delete-${path}`); setError(null); setNotice(null);
+    try {
+      await invoke("p3_delete_document", { path });
+      setDocuments(ensureArray<DocumentInfo>(await invoke("p3_list_documents")));
+      if (openedDocument?.path === path) { setOpenedDocument(null); setDocumentHistory([]); setDocumentText(""); }
+      setNotice(t("msg.docDeleted", { path }));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
@@ -1350,7 +1424,8 @@ function App() {
     setBusyAction("document-convert"); setError(null);
     try {
       const converted = await invoke<DocumentContent>("p3_convert_document", { input: { source: openedDocument.path, destination } });
-      setOpenedDocument(converted); setDocuments(await invoke<DocumentInfo[]>("p3_list_documents"));
+      setOpenedDocument(converted); setDocumentPath(converted.path); setDocumentText(converted.text); setDocumentHistory([]);
+      setDocuments(ensureArray<DocumentInfo>(await invoke("p3_list_documents")));
       setNotice(t("msg.exported", { path: converted.path }));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
@@ -1392,7 +1467,7 @@ function App() {
     if (outcome.status === "confirmation_required" && outcome.approval_id) {
       outcome = await invoke<ToolOutcome>("p2_confirm_tool", { approvalId: outcome.approval_id, approve: true });
     }
-    void invoke<ToolAudit[]>("p2_tool_history").then(setToolAudit).catch(() => undefined);
+    void invoke<ToolAudit[]>("p2_tool_history").then((items) => setToolAudit(ensureArray<ToolAudit>(items))).catch(() => undefined);
     return outcome;
   }
 
@@ -1545,7 +1620,7 @@ function App() {
     setBusyAction("mcp-save"); setError(null);
     try {
       await invoke("p2_save_mcp", { input: { name: mcpName, command: mcpCommand, args: mcpArgs.split(/\s+/).filter(Boolean), enabled: true } });
-      setMcpServers(await invoke<McpServer[]>("p2_list_mcp")); setMcpName(""); setMcpCommand(""); setMcpArgs("");
+      setMcpServers(ensureArray<McpServer>(await invoke("p2_list_mcp"))); setMcpName(""); setMcpCommand(""); setMcpArgs("");
       setNotice(t("msg.mcpSaved"));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
@@ -1570,26 +1645,33 @@ function App() {
     setBusyAction("task-create"); setError(null);
     try {
       await invoke<AgentTask>("p2_create_task", { input: { goal: taskGoal, mode: newMode, providerId: providerId } });
-      applyTasks(await invoke<AgentTask[]>("p2_list_tasks")); setTaskGoal(""); setNotice(t("msg.taskCreated"));
+      applyTasks(ensureArray<AgentTask>(await invoke("p2_list_tasks"))); setTaskGoal(""); setNotice(t("msg.taskCreated"));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
 
   async function confirmTask(id: number, approve: boolean) {
     setBusyAction(`task-${id}`); setError(null);
-    try { await invoke("p2_confirm_task", { id, approve }); applyTasks(await invoke<AgentTask[]>("p2_list_tasks")); }
+    try { await invoke("p2_confirm_task", { id, approve }); applyTasks(ensureArray<AgentTask>(await invoke("p2_list_tasks"))); }
     catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
 
   async function cancelTask(id: number) {
-    try { await invoke("p2_cancel_task", { id }); applyTasks(await invoke<AgentTask[]>("p2_list_tasks")); }
+    try { await invoke("p2_cancel_task", { id }); applyTasks(ensureArray<AgentTask>(await invoke("p2_list_tasks"))); }
     catch (reason) { setError(String(reason)); }
   }
 
   async function resumeTask(id: number) {
     setBusyAction(`task-${id}`); setError(null);
-    try { await invoke("p2_resume_task", { id }); applyTasks(await invoke<AgentTask[]>("p2_list_tasks")); }
+    try { await invoke("p2_resume_task", { id }); applyTasks(ensureArray<AgentTask>(await invoke("p2_list_tasks"))); }
+    catch (reason) { setError(String(reason)); }
+    finally { setBusyAction(null); }
+  }
+
+  async function retryTaskPlanning(id: number) {
+    setBusyAction(`task-${id}`); setError(null);
+    try { await invoke("p2_retry_task_planning", { id }); applyTasks(ensureArray<AgentTask>(await invoke("p2_list_tasks"))); }
     catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
@@ -1602,10 +1684,10 @@ function App() {
         invoke<EngineRuntimeStatus>("p4_comfy_engine_status"),
         withChecks ? invoke<EngineCheck[]>("p4_engine_checks") : Promise.resolve(null),
       ]);
-      setEngines(engineList);
+      setEngines(ensureArray<EngineStatus>(engineList));
       setComfyCapability(capability);
       setComfyRuntime(runtime);
-      if (checks) setEngineChecks(checks);
+      if (checks) setEngineChecks(ensureArray<EngineCheck>(checks));
       void invoke<ComponentState[]>("p5_component_states").then((items) => setComponentStates(Array.isArray(items) ? items : [])).catch(() => undefined);
     } catch (reason) {
       if (reportError) setError(String(reason));
@@ -1680,24 +1762,40 @@ function App() {
   async function submitComfy() {
     setBusyAction("comfy-submit"); setError(null);
     try {
-      const response = await invoke<{ prompt_id?: string }>("p5_comfy_submit", { workflow: JSON.parse(comfyWorkflow) });
-      setComfyPromptId(response.prompt_id ?? ""); setComfyResult(JSON.stringify(response, null, 2));
+      const job = await invoke<ComfyJob>("p5_comfy_enqueue", { workflow: JSON.parse(comfyWorkflow), label: comfyLabel || null });
+      setComfyJobs(ensureArray<ComfyJob>(await invoke("p5_comfy_jobs", { limit: 30 })));
+      setComfyLabel("");
+      notify("success", t("comfyQueue.queuedTitle"), t("comfyQueue.queuedText", { id: job.id }));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
 
-  async function comfyHistory() {
-    if (!comfyPromptId) return;
-    setBusyAction("comfy-history"); setError(null);
-    try { setComfyResult(JSON.stringify(await invoke("p5_comfy_history", { promptId: comfyPromptId }), null, 2)); }
+  async function cancelComfyJob(id: number) {
+    setBusyAction(`comfy-job-${id}`); setError(null);
+    try {
+      await invoke("p5_comfy_job_cancel", { id });
+      setComfyJobs(ensureArray<ComfyJob>(await invoke("p5_comfy_jobs", { limit: 30 })));
+    }
     catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
 
-  async function collectComfyOutputs() {
-    if (!comfyPromptId) return;
-    setBusyAction("comfy-collect"); setError(null);
-    try { setComfyResult(JSON.stringify(await invoke("p5_comfy_collect", { promptId: comfyPromptId }), null, 2)); }
+  async function retryComfyJob(id: number) {
+    setBusyAction(`comfy-job-${id}`); setError(null);
+    try {
+      await invoke("p5_comfy_job_retry", { id });
+      setComfyJobs(ensureArray<ComfyJob>(await invoke("p5_comfy_jobs", { limit: 30 })));
+    }
+    catch (reason) { setError(String(reason)); }
+    finally { setBusyAction(null); }
+  }
+
+  async function collectComfyJob(id: number) {
+    setBusyAction(`comfy-job-${id}`); setError(null);
+    try {
+      await invoke("p5_comfy_job_collect", { id });
+      setComfyJobs(ensureArray<ComfyJob>(await invoke("p5_comfy_jobs", { limit: 30 })));
+    }
     catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
   }
@@ -2320,9 +2418,28 @@ function App() {
               <form className="settings-grid" onSubmit={(event) => { event.preventDefault(); void saveMcp(); }}><label>{t("tools.mcpName")}<input value={mcpName} onChange={(event) => setMcpName(event.target.value)} required /></label><label>{t("tools.mcpCommand")}<input value={mcpCommand} onChange={(event) => setMcpCommand(event.target.value)} required /></label><label>{t("tools.mcpArgs")}<input value={mcpArgs} onChange={(event) => setMcpArgs(event.target.value)} /></label><button className="secondary" type="submit" disabled={busyAction === "mcp-save"}>{t("tools.addMcp")}</button></form>
               {mcpResult ? <pre className="result-view">{mcpResult}</pre> : null}
             </div>
-            <div className="panel"><h2>{t("tools.tasksTitle")}</h2><p>{t("tools.tasksSubtitle")}</p>
+            <div className="panel task-panel"><div className="section-heading"><div><h2>{t("tools.tasksTitle")}</h2><p>{t("tools.tasksSubtitle")}</p></div></div>
               <div className="composer"><textarea value={taskGoal} onChange={(event) => setTaskGoal(event.target.value)} placeholder={t("tools.taskPlaceholder")} /><button className="primary" onClick={() => void createTask()} disabled={busyAction === "task-create" || !taskGoal.trim()}>{t("tools.plan")}</button></div>
-              <div className="audit-list">{tasks.map((task) => <div key={task.id}><span>#{task.id}</span><strong>{task.status}</strong><em>{task.goal}</em>{task.status === "awaiting_confirmation" ? <><button onClick={() => void confirmTask(task.id, true)} disabled={busyAction === `task-${task.id}`}>{t("common.confirm")}</button><button className="danger" onClick={() => void confirmTask(task.id, false)} disabled={busyAction === `task-${task.id}`}>{t("common.reject")}</button></> : null}{["planning", "planned", "running"].includes(task.status) ? <button onClick={() => void cancelTask(task.id)}>{t("common.cancel")}</button> : null}{task.status === "failed" ? <button onClick={() => void resumeTask(task.id)} disabled={busyAction === `task-${task.id}`}>{t("common.retryCheckpoint")}</button> : null}</div>)}</div>
+              {tasks.length === 0 ? <p className="task-empty">{t("tasks.empty")}</p> : <div className="task-list">
+                {tasks.map((task) => <article className="task-row" key={task.id}>
+                  <div className="task-row-head">
+                    <span className="task-id">#{task.id}</span>
+                    <span className={`task-status ${task.status}`}>{taskStatusLabel(task.status)}</span>
+                    {task.recovery_pending ? <span className="task-recovery">{t("tasks.recovering")}</span> : task.recovery_count > 0 ? <span className="task-recovery">{t("tasks.recoveryCount", { count: task.recovery_count })}</span> : null}
+                    <time>{new Date(task.updated_at_unix_ms).toLocaleString(localeTag, { dateStyle: "short", timeStyle: "short" })}</time>
+                  </div>
+                  <h3>{task.goal}</h3>
+                  {task.status === "awaiting_confirmation" && taskPendingDetail(task) ? <code className="task-pending">{taskPendingDetail(task)}</code> : null}
+                  {task.error ? <p className="task-error">{task.error}</p> : null}
+                  <div className="task-actions">
+                    {task.status === "awaiting_confirmation" ? <><button className="primary" onClick={() => void confirmTask(task.id, true)} disabled={busyAction === `task-${task.id}`}>{t("common.confirm")}</button><button className="danger" onClick={() => void confirmTask(task.id, false)} disabled={busyAction === `task-${task.id}`}>{t("common.reject")}</button></> : null}
+                    {["planning", "planned", "running"].includes(task.status) ? <button onClick={() => void cancelTask(task.id)}>{t("common.cancel")}</button> : null}
+                    {task.status === "failed" ? (taskHasSteps(task)
+                      ? <button className="primary" onClick={() => void resumeTask(task.id)} disabled={busyAction === `task-${task.id}`}>{t("tasks.resume")}</button>
+                      : <button className="primary" onClick={() => void retryTaskPlanning(task.id)} disabled={busyAction === `task-${task.id}`}>{t("tasks.retryPlanning")}</button>) : null}
+                  </div>
+                </article>)}
+              </div>}
             </div>
           </div>
         ) : null}
@@ -2420,19 +2537,22 @@ function App() {
               ) : null}
             </div>
             <div className="section-heading"><div><h2>{t("docs.title")}</h2><p>{t("docs.subtitle")}</p></div></div>
-            <div className="provider-grid">
-              {documents.map((item) => <article className="card" key={item.path}><div className="card-top"><span className="badge">{item.format}</span><span className="muted">{t("docs.bytes", { count: item.bytes })}</span></div><h3>{item.path}</h3><button onClick={() => void openDocument(item.path)} disabled={busyAction === `document-open-${item.path}`}>{t("docs.openExtract")}</button></article>)}
-            </div>
-            <form className="panel provider-form" onSubmit={(event) => { event.preventDefault(); void createDocument(); }}>
-              <h2>{t("docs.createTitle")}</h2>
+            {documents.length === 0 ? <p className="file-empty">{t("docs.empty")}</p> : <div className="provider-grid document-grid">
+              {documents.map((item) => <article className="card document-card" key={item.path}><div className="card-top"><span className="badge">{item.format}</span><span className="muted">{t("docs.bytes", { count: item.bytes })}</span></div><h3>{item.path}</h3><p className="document-date">{new Date(item.modified_at_unix_ms).toLocaleString(localeTag, { dateStyle: "medium", timeStyle: "short" })}</p><div className="card-actions"><button onClick={() => void openDocument(item.path)} disabled={busyAction === `document-open-${item.path}`}>{t("docs.open")}</button><button className="danger" onClick={() => void deleteDocument(item.path)} disabled={busyAction === `document-delete-${item.path}`}>{t("common.delete")}</button></div></article>)}
+            </div>}
+            <form className="panel provider-form document-editor" onSubmit={(event) => { event.preventDefault(); void createDocument(); }}>
+              <div className="section-heading"><div><h2>{openedDocument?.path === documentPath.trim() ? t("docs.editTitle") : t("docs.createTitle")}</h2><p>{t("docs.editorText")}</p></div>{openedDocument?.path === documentPath.trim() ? <span className="badge local">{t("docs.editing")}</span> : null}</div>
               <div className="settings-grid">
                 <label>{t("docs.path")}<input required value={documentPath} onChange={(event) => setDocumentPath(event.target.value)} placeholder="reports/plan.docx" /></label>
                 <label>{t("docs.titleField")}<input value={documentTitle} onChange={(event) => setDocumentTitle(event.target.value)} /></label>
-                <label className="full">{t("docs.content")}<textarea rows={10} value={documentText} onChange={(event) => setDocumentText(event.target.value)} /></label>
+                <label className="full">{t("docs.content")}<textarea rows={11} value={documentText} onChange={(event) => setDocumentText(event.target.value)} /></label>
               </div>
-              <button className="primary" type="submit" disabled={busyAction === "document-create"}>{t("docs.create")}</button>
+              <p className="doc-editor-note">{t("docs.textRebuildNote")}</p>
+              <button className="primary" type="submit" disabled={busyAction === "document-save" || !documentPath.trim()}>{openedDocument?.path === documentPath.trim() ? t("docs.saveChanges") : t("docs.create")}</button>
             </form>
-            {openedDocument ? <div className="panel"><div className="section-heading"><div><h2>{openedDocument.path}</h2><p>{t("docs.extracted")} · {openedDocument.format}</p></div><button onClick={() => void convertDocument()} disabled={busyAction === "document-convert"}>{t("docs.export")}</button></div><pre className="result-view">{openedDocument.text || t("docs.noText")}</pre></div> : null}
+            {openedDocument ? <div className="panel opened-document"><div className="section-heading"><div><h2>{openedDocument.path}</h2><p>{t("docs.extracted")} · {openedDocument.format} · {new Date(openedDocument.modified_at_unix_ms).toLocaleString(localeTag, { dateStyle: "medium", timeStyle: "short" })}</p></div><div className="form-actions document-actions"><button onClick={() => void convertDocument()} disabled={busyAction === "document-convert"}>{t("docs.convertCopy")}</button><button className="danger" onClick={() => void deleteDocument(openedDocument.path)} disabled={busyAction === `document-delete-${openedDocument.path}`}>{t("common.delete")}</button></div></div><pre className="result-view">{openedDocument.text || t("docs.noText")}</pre>
+              {documentHistory.length > 0 ? <details className="doc-history"><summary>{t("docs.historyCount", { count: documentHistory.length })}</summary><div className="doc-history-list">{documentHistory.map((version) => <div key={version.revision}><time>{new Date(version.created_at_unix_ms).toLocaleString(localeTag, { dateStyle: "short", timeStyle: "short" })}</time><span>{formatSize(version.bytes)}</span><code>{version.revision.slice(0, 10)}</code><button onClick={() => void restoreDocument(version.revision)} disabled={busyAction === "document-restore"}>{t("docs.restore")}</button></div>)}</div></details> : null}
+            </div> : null}
           </div>
         ) : null}
 
@@ -2636,9 +2756,25 @@ function App() {
                   {comfyRuntime.log_tail.length ? <details className="engine-log"><summary>{t("engines.log")}</summary><pre className="result-view">{comfyRuntime.log_tail.join("\n")}</pre></details> : null}
                 </>
               ) : null}
-              <label className="full">{t("engines.workflow")}<textarea rows={8} value={comfyWorkflow} onChange={(event) => setComfyWorkflow(event.target.value)} /></label>
-              <div className="form-actions"><button className="primary" onClick={() => void submitComfy()} disabled={busyAction === "comfy-submit" || !comfyCapability?.available}>{t("engines.submitWorkflow")}</button><button onClick={() => void comfyHistory()} disabled={!comfyPromptId || busyAction === "comfy-history"}>{t("engines.checkHistory")}</button><button onClick={() => void collectComfyOutputs()} disabled={!comfyPromptId || busyAction === "comfy-collect"}>{t("engines.saveImages")}</button></div>
-              {comfyResult ? <pre className="result-view">{comfyResult}</pre> : null}
+              <div className="settings-grid comfy-compose">
+                <label>{t("comfyQueue.label")}<input value={comfyLabel} maxLength={120} onChange={(event) => setComfyLabel(event.target.value)} placeholder={t("comfyQueue.labelPlaceholder")} /></label>
+                <label className="full">{t("engines.workflow")}<textarea rows={8} value={comfyWorkflow} onChange={(event) => setComfyWorkflow(event.target.value)} /></label>
+              </div>
+              <div className="form-actions"><button className="primary" onClick={() => void submitComfy()} disabled={busyAction === "comfy-submit" || !comfyCapability?.available}>{t("comfyQueue.add")}</button></div>
+              <div className="queue-heading"><div><h3>{t("comfyQueue.title")}</h3><p>{t("comfyQueue.subtitle")}</p></div>{comfyJobs.length ? <span className="badge">{t("comfyQueue.count", { count: comfyJobs.length })}</span> : null}</div>
+              {comfyJobs.length === 0 ? <p className="queue-empty">{t("comfyQueue.empty")}</p> : <div className="comfy-job-list">
+                {comfyJobs.map((job) => <article className={`comfy-job ${job.status}`} key={job.id}>
+                  <div className="comfy-job-head"><span className="task-id">#{job.id}</span><span className={`task-status ${job.status}`}>{comfyJobStatusLabel(job.status)}</span><strong>{job.label}</strong><time>{new Date(job.updated_at_unix_ms).toLocaleTimeString(localeTag, { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time></div>
+                  {job.prompt_id ? <code className="comfy-prompt">{t("comfyQueue.prompt", { id: job.prompt_id })}</code> : null}
+                  {job.error ? <p className="task-error">{job.error}</p> : null}
+                  {job.outputs?.files?.length ? <div className="comfy-outputs">{job.outputs.files.map((file) => <div key={file.relative_path}><span>{file.relative_path.split("/").pop()}</span><small>{file.content_type} · {formatSize(file.bytes)}</small></div>)}</div> : null}
+                  <div className="task-actions">
+                    {["queued", "submitted", "running"].includes(job.status) ? <button onClick={() => void cancelComfyJob(job.id)} disabled={busyAction === `comfy-job-${job.id}`}>{t("common.cancel")}</button> : null}
+                    {["completed", "failed", "cancelled"].includes(job.status) ? <button onClick={() => void retryComfyJob(job.id)} disabled={busyAction === `comfy-job-${job.id}`}>{t("comfyQueue.repeat")}</button> : null}
+                    {job.status === "completed" && job.prompt_id && !job.outputs?.files?.length ? <button onClick={() => void collectComfyJob(job.id)} disabled={busyAction === `comfy-job-${job.id}`}>{t("engines.saveImages")}</button> : null}
+                  </div>
+                </article>)}
+              </div>}
             </div>
             <div className="panel"><h2>{t("engines.cadTitle")}</h2><p>{t("engines.cadText")}</p><div className="settings-grid"><label>{t("setup.sourceArtifacts")}<input value={modelSource} onChange={(event) => setModelSource(event.target.value)} /></label><label>{t("setup.resultArtifacts")}<input value={modelDestination} onChange={(event) => setModelDestination(event.target.value)} /></label></div><div className="form-actions"><button onClick={() => void convertModel("blender")} disabled={busyAction === "model-blender"}>Blender: STL/OBJ/GLTF/GLB</button><button onClick={() => void convertModel("freecad")} disabled={busyAction === "model-freecad"}>FreeCAD: FCStd → STEP</button></div>{modelResult ? <pre className="result-view">{modelResult}</pre> : null}</div>
           </div>

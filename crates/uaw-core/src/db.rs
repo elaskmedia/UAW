@@ -157,6 +157,36 @@ pub const MIGRATIONS: &[Migration] = &[
         CREATE INDEX idx_agent_checkpoints_task ON agent_checkpoints(task_id, id);
     "#,
     },
+    Migration {
+        version: 7,
+        name: "recovery_queue_and_history",
+        sql: r#"
+        ALTER TABLE agent_tasks ADD COLUMN mode TEXT NOT NULL DEFAULT 'local';
+        ALTER TABLE agent_tasks ADD COLUMN provider_id INTEGER;
+        ALTER TABLE agent_tasks ADD COLUMN recovery_count INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE agent_tasks ADD COLUMN recovery_pending INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE agent_tasks ADD COLUMN last_attempt_at_unix_ms INTEGER;
+
+        CREATE TABLE comfy_jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            label TEXT NOT NULL,
+            workflow_json TEXT NOT NULL,
+            prompt_id TEXT,
+            status TEXT NOT NULL CHECK(status IN ('queued','submitted','running','completed','failed','cancelled')),
+            outputs_json TEXT,
+            error TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            missing_checks INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at_unix_ms INTEGER NOT NULL DEFAULT 0,
+            created_at_unix_ms INTEGER NOT NULL,
+            started_at_unix_ms INTEGER,
+            finished_at_unix_ms INTEGER,
+            updated_at_unix_ms INTEGER NOT NULL
+        );
+        CREATE INDEX idx_comfy_jobs_status ON comfy_jobs(status, id);
+        CREATE INDEX idx_comfy_jobs_prompt ON comfy_jobs(prompt_id);
+    "#,
+    },
 ];
 
 pub struct Database {
