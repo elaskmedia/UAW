@@ -424,6 +424,26 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .notification-options { display: grid; flex: none; gap: 10px; min-width: 225px; }
 .notification-options button { justify-self: start; }
 
+/* Backup and restore */
+.backup-panel { display: grid; gap: 14px; }
+.backup-heading { margin: 0; }
+.backup-heading > div { max-width: 610px; }
+.backup-heading .primary { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.backup-list { display: grid; gap: 7px; max-height: 310px; overflow-y: auto; padding-inline-end: 2px; }
+.backup-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 11px; padding: 10px 11px; border: 1px solid var(--border); border-radius: 13px; background: var(--bg-soft); }
+.backup-row:hover { border-color: var(--border-strong); background: var(--panel-2); }
+.backup-row.invalid { border-color: color-mix(in srgb, var(--danger) 30%, var(--border)); }
+.backup-row-icon { display: grid; width: 32px; height: 32px; place-items: center; border-radius: 10px; background: var(--accent-soft); color: var(--accent-2); }
+.backup-row.invalid .backup-row-icon { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+.backup-row-copy { display: grid; min-width: 0; gap: 2px; }
+.backup-row-copy strong { overflow: hidden; font-size: 12.5px; font-weight: 590; text-overflow: ellipsis; white-space: nowrap; }
+.backup-row-copy span { color: var(--muted); font-size: 11px; }
+.backup-row.invalid .backup-row-copy span { color: var(--danger); }
+.backup-row button { min-width: 96px; padding: 7px 11px; font-size: 12px; }
+.backup-empty { display: flex; align-items: center; justify-content: center; gap: 9px; min-height: 82px; padding: 16px; border: 1px dashed var(--border); border-radius: 13px; color: var(--muted); font-size: 12px; }
+.backup-note { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding-top: 12px; border-top: 1px solid var(--border); color: var(--muted); font-size: 11px; line-height: 1.5; }
+.backup-note .ui-icon { margin-top: 1px; }
+
 /* Engine runtime */
 .engine-version { margin: 0; color: var(--accent-2); font-size: 12px; }
 .engine-runtime-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 14px 0 10px; }
@@ -614,6 +634,7 @@ html[dir="rtl"] .toast-stack { right: auto; left: 22px; }
   .language-control .ui-select { flex: 1; }
   .notification-panel { flex-direction: column; }
   .notification-options { width: 100%; }
+  .backup-heading .primary { width: 100%; justify-content: center; }
   .chat-toolbar .provider-select { flex: 1; min-width: 190px; }
   .help-lead, html[dir="rtl"] .help-lead { margin: 0 38px 14px 0; }
   html[dir="rtl"] .help-lead { margin-left: 38px; margin-right: 0; }

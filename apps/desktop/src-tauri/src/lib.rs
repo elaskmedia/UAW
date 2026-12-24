@@ -2,6 +2,7 @@ use serde_json::json;
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, RunEvent, State};
 use uaw_core::agent::{AgentService, AgentTaskView, CreateAgentTaskInput};
+use uaw_core::backups::{BackupNotice, BackupService, BackupSummary, RestoreStageResult};
 use uaw_core::comfy::ComfyService;
 use uaw_core::components::{components, install_component, ComponentInstallResult, ComponentSpec};
 use uaw_core::documents::{
@@ -44,6 +45,49 @@ struct DesktopState {
     engines: Arc<EngineSupervisor>,
     external: Arc<ExternalEngineService>,
     model_pulls: Arc<ModelPullRegistry>,
+    backups: Arc<BackupService>,
+}
+
+#[tauri::command]
+async fn backup_list(state: State<'_, DesktopState>) -> Result<Vec<BackupSummary>, String> {
+    let service = Arc::clone(&state.backups);
+    tauri::async_runtime::spawn_blocking(move || service.list())
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn backup_create(state: State<'_, DesktopState>) -> Result<BackupSummary, String> {
+    let service = Arc::clone(&state.backups);
+    tauri::async_runtime::spawn_blocking(move || service.create())
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn backup_stage_restore(
+    state: State<'_, DesktopState>,
+    backup_id: String,
+) -> Result<RestoreStageResult, String> {
+    let service = Arc::clone(&state.backups);
+    tauri::async_runtime::spawn_blocking(move || service.stage_restore(&backup_id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn backup_take_notice(
+    state: State<'_, DesktopState>,
+) -> Result<Option<BackupNotice>, String> {
+    let service = Arc::clone(&state.backups);
+    tauri::async_runtime::spawn_blocking(move || service.take_notice())
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn backup_restart(app: tauri::AppHandle) -> Result<(), String> {
+    app.restart();
 }
 
 #[tauri::command]
@@ -754,6 +798,9 @@ pub fn run() {
                 ExternalEngineService::open(application.storage_root())
                     .map_err(std::io::Error::other)?,
             );
+            let backups = Arc::new(
+                BackupService::open(application.storage_root()).map_err(std::io::Error::other)?,
+            );
             let auto_start = Arc::clone(&engines);
             app.manage(DesktopState {
                 core: Mutex::new(application),
@@ -767,6 +814,7 @@ pub fn run() {
                 engines,
                 external,
                 model_pulls: Arc::new(ModelPullRegistry::default()),
+                backups,
             });
             std::thread::spawn(move || {
                 let _ = auto_start.start_comfyui();
@@ -837,6 +885,11 @@ pub fn run() {
             p5_components_catalog,
             p5_component_install,
             p5_system_load,
+            backup_list,
+            backup_create,
+            backup_stage_restore,
+            backup_take_notice,
+            backup_restart,
             p9_blender_convert,
             p9_freecad_step
         ]);

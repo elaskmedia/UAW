@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod backups;
 pub mod comfy;
 pub mod components;
 pub mod config;
@@ -87,6 +88,8 @@ impl P0Application {
                 .create_dir_all(Path::new(directory))
                 .map_err(|error| format!("cannot create storage directory {directory}: {error}"))?;
         }
+        crate::backups::apply_pending_restore(&storage_root)
+            .map_err(|error| format!("cannot apply pending backup restore: {error}"))?;
         let log_file = storage_root
             .open_append_file(Path::new("logs/core.jsonl"))
             .map_err(|error| format!("unsafe log path: {error}"))?;

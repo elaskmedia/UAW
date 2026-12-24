@@ -151,6 +151,14 @@ type EngineCheck = { id: string; installed: boolean; executable: string | null; 
 type Toast = { id: number; tone: NotificationTone; title: string; message?: string };
 type MediaCapability = { available: boolean; executable: string | null; version: string | null };
 type ComfyCapability = { available: boolean; endpoint: string | null; scope: string };
+type BackupSummary = {
+  id: string;
+  created_at_unix_ms: number;
+  size_bytes: number;
+  app_version: string;
+  valid: boolean;
+};
+type BackupNotice = { backup_id: string; occurred_at_unix_ms: number; ok: boolean };
 
 type ProviderForm = {
   id?: number;
@@ -190,6 +198,12 @@ const PERMISSION_MODES: ToolPermissionMode[] = ["confirm", "auto_project", "read
 function App() {
   const { t, locale, setLocale, language, localeTag } = useI18n();
   const formatSize = (bytes: number) => (bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(1)} ${t("unit.gb")}` : `${Math.round(bytes / 1048576)} ${t("unit.mb")}`);
+  const formatBackupSize = (bytes: number) => {
+    const value = bytes === 0 ? 0 : bytes < 1048576 ? Math.max(0.1, bytes / 1024) : bytes < 1073741824 ? bytes / 1048576 : bytes / 1073741824;
+    const unit = bytes < 1048576 ? t("unit.kb") : bytes < 1073741824 ? t("unit.mb") : t("unit.gb");
+    return `${new Intl.NumberFormat(localeTag, { maximumFractionDigits: 1, minimumFractionDigits: 1 }).format(value)} ${unit}`;
+  };
+  const formatBackupDate = (timestamp: number) => new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" }).format(new Date(timestamp));
   const gibibytes = (bytes: number | null) => bytes === null ? t("common.unavailable") : `${(bytes / 1024 / 1024 / 1024).toFixed(1)} ${t("unit.gib")}`;
   const hardwareStatusLabel: Record<DataStatus, string> = {
     available: t("status.available"), partial: t("status.partial"), unavailable: t("status.unavailable"),
@@ -294,6 +308,7 @@ function App() {
   const [componentChoice, setComponentChoice] = useState<Record<string, string>>({});
   const [componentBusy, setComponentBusy] = useState<string | null>(null);
   const [componentNotes, setComponentNotes] = useState<Record<string, string>>({});
+  const [backups, setBackups] = useState<BackupSummary[]>([]);
   const [cloudPreset, setCloudPreset] = useState("openai");
   const [cloudKey, setCloudKey] = useState("");
   const [cloudModel, setCloudModel] = useState("");
@@ -449,6 +464,23 @@ function App() {
   }, [splashPhase]);
 
   useEffect(() => {
+    if (splashPhase !== "hidden") return;
+    let cancelled = false;
+    void invoke<BackupNotice | null>("backup_take_notice").then((notice) => {
+      if (!notice || cancelled) return;
+      if (notice.ok) notify("success", t("backup.noticeRestoredTitle"), t("backup.noticeRestoredText"));
+      else notify("error", t("backup.noticeFailedTitle"), t("backup.noticeFailedText"));
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [splashPhase, notify]);
+
+  useEffect(() => {
+    if (view === "settings") void refreshBackups();
+    // Refresh only when the settings page opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
+
+  useEffect(() => {
     if (!active) return;
     setEditModel(active.model);
     setEditSystem(active.system_prompt);
@@ -479,6 +511,54 @@ function App() {
       if (conversationList.length > 0) await selectConversation(conversationList[0].id);
     } catch (reason) {
       setError(String(reason));
+    }
+  }
+
+  async function refreshBackups(reportError = true) {
+    try {
+      setBackups(await invoke<BackupSummary[]>("backup_list"));
+    } catch (reason) {
+      if (reportError) setError(String(reason));
+    }
+  }
+
+  async function createBackup() {
+    setBusyAction("backup-create");
+    setError(null);
+    setNotice(null);
+    try {
+      await invoke<BackupSummary>("backup_create");
+      await refreshBackups(false);
+      setNotice(t("backup.createdText"));
+      notify("success", t("backup.createdTitle"));
+    } catch (reason) {
+      setError(`${t("backup.error")} ${String(reason)}`);
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function restoreBackup(backup: BackupSummary) {
+    if (!backup.valid) return;
+    if (!window.confirm(t("backup.confirmRestore", { date: formatBackupDate(backup.created_at_unix_ms) }))) return;
+    setBusyAction(`backup-restore:${backup.id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await invoke("backup_stage_restore", { backupId: backup.id });
+      setBusyAction("backup-restart");
+      setNotice(t("backup.stagedText"));
+      notify("attention", t("backup.stagedTitle"));
+      window.setTimeout(() => {
+        void invoke("backup_restart").catch((reason) => {
+          setBusyAction(null);
+          setNotice(null);
+          setError(`${t("backup.restartFailed")} ${String(reason)}`);
+        });
+      }, 900);
+    } catch (reason) {
+      setBusyAction(null);
+      setError(`${t("backup.error")} ${String(reason)}`);
     }
   }
 
@@ -1679,7 +1759,31 @@ function App() {
               </div>
               <button className="primary" type="submit">{t("settings.save")}</button>
             </form>
-            <div className="panel narrow"><h2>{t("settings.storageTitle")}</h2><p>{t("settings.storageText")}</p></div>
+            <div className="panel narrow backup-panel">
+              <div className="section-heading backup-heading">
+                <div><h2>{t("settings.backupTitle")}</h2><p>{t("settings.backupText")}</p></div>
+                <button className="primary" type="button" disabled={busyAction !== null} onClick={() => void createBackup()}>
+                  <Icon name="backup" size={16} />{busyAction === "backup-create" ? t("backup.creating") : t("backup.create")}
+                </button>
+              </div>
+              <div className="backup-list" role="list">
+                {backups.length === 0 ? (
+                  <div className="backup-empty"><Icon name="backup" size={20} /><span>{t("backup.empty")}</span></div>
+                ) : backups.map((backup) => (
+                  <div className={`backup-row ${backup.valid ? "" : "invalid"}`.trim()} role="listitem" key={backup.id}>
+                    <span className="backup-row-icon" aria-hidden="true"><Icon name="backup" size={17} /></span>
+                    <div className="backup-row-copy">
+                      <strong>{formatBackupDate(backup.created_at_unix_ms)}</strong>
+                      <span>{formatBackupSize(backup.size_bytes)}{backup.valid ? "" : ` · ${t("backup.invalid")}`}</span>
+                    </div>
+                    <button className="secondary" type="button" disabled={!backup.valid || busyAction !== null} onClick={() => void restoreBackup(backup)}>
+                      {busyAction === `backup-restore:${backup.id}` || busyAction === "backup-restart" ? t("backup.restoring") : t("backup.restore")}
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <p className="backup-note"><Icon name="info" size={15} /><span>{t("settings.storageText")}</span></p>
+            </div>
           </div>
         ) : null}
 
