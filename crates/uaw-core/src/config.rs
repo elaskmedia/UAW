@@ -10,6 +10,15 @@ pub struct AppConfig {
     pub storage_root: Option<PathBuf>,
     pub log_level: String,
     pub python: PythonConfig,
+    #[serde(default)]
+    pub catalog: CatalogConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogConfig {
+    #[serde(default)]
+    pub source_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,6 +39,7 @@ pub struct ValidatedConfig {
     pub storage_root: PathBuf,
     pub log_level: String,
     pub python: PythonConfig,
+    pub catalog_source_url: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -47,6 +57,7 @@ impl Default for AppConfig {
                 shutdown_timeout_ms: 3_000,
                 max_message_bytes: 65_536,
             },
+            catalog: CatalogConfig::default(),
         }
     }
 }
@@ -106,11 +117,16 @@ impl AppConfig {
                 "python.max_message_bytes must be between 1024 and 1048576".to_owned(),
             ));
         }
+        if let Some(source_url) = &self.catalog.source_url {
+            crate::catalog::validate_source_url(source_url)
+                .map_err(|_| ConfigError::Invalid("catalog.source_url is invalid".to_owned()))?;
+        }
         Ok(ValidatedConfig {
             schema_version: self.schema_version,
             storage_root,
             log_level: self.log_level,
             python: self.python,
+            catalog_source_url: self.catalog.source_url,
         })
     }
 }
@@ -182,7 +198,7 @@ mod tests {
             log_level: "verbose".to_owned(),
             ..AppConfig::default()
         };
-        assert!(config.validate(std::env::temp_dir()).is_err());
+        assert!(config.clone().validate(std::env::temp_dir()).is_err());
         let config = AppConfig {
             python: PythonConfig {
                 request_timeout_ms: 0,
@@ -206,5 +222,19 @@ mod tests {
     fn unknown_fields_are_rejected() {
         let raw = r#"{"schema_version":"1.0","log_level":"info","python":{"module":"m","hello_timeout_ms":1000,"request_timeout_ms":1000,"shutdown_timeout_ms":1000,"max_message_bytes":4096},"unknown":true}"#;
         assert!(AppConfig::from_json_str(raw).is_err());
+    }
+
+    #[test]
+    fn catalog_source_requires_https_and_remains_optional() {
+        let mut config = AppConfig::default();
+        config.catalog.source_url = Some("http://updates.example/catalog.json".to_owned());
+        assert!(config.clone().validate(std::env::temp_dir()).is_err());
+
+        config.catalog.source_url = Some("https://updates.example/catalog.json".to_owned());
+        let validated = config.validate(std::env::temp_dir()).unwrap();
+        assert_eq!(
+            validated.catalog_source_url.as_deref(),
+            Some("https://updates.example/catalog.json")
+        );
     }
 }

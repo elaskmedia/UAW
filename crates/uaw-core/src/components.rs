@@ -1,6 +1,7 @@
 //! Каталог внешних компонентов (движков) и их установка:
 //! загрузка с официального источника, проверка SHA-256 и безопасная распаковка.
 
+use crate::catalog::active_components;
 use crate::installer::{
     download_file_with_retries, ensure_free_space, remove_download_files, InstallProgress,
 };
@@ -12,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ComponentVariant {
     pub id: String,
     pub label: String,
@@ -21,7 +23,8 @@ pub struct ComponentVariant {
     pub size_bytes: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ComponentSpec {
     pub id: String,
     pub name: String,
@@ -448,7 +451,7 @@ fn recover_component(
     if journal.id != component_id {
         return Err("component journal belongs to another component".to_owned());
     }
-    let Some(spec) = components()
+    let Some(spec) = active_components(storage_root)
         .into_iter()
         .find(|item| item.id == component_id)
     else {
@@ -535,7 +538,7 @@ fn recover_component(
 /// Завершает или отменяет незавершённые замены компонентов по журналу.
 /// Вызывается при запуске приложения до открытия пользовательских сценариев.
 pub fn recover_components(storage_root: &Path) -> Result<(), String> {
-    for spec in components() {
+    for spec in active_components(storage_root) {
         recover_component(storage_root, &spec.id, component_executables(&spec.id))
             .map_err(|error| format!("cannot recover {}: {error}", spec.id))?;
     }
@@ -546,7 +549,7 @@ pub fn recover_components(storage_root: &Path) -> Result<(), String> {
 /// файла, запись установки, доступность обновления и предыдущей версии.
 pub fn component_states(storage_root: &Path) -> Vec<ComponentState> {
     let _ = recover_components(storage_root);
-    components()
+    active_components(storage_root)
         .into_iter()
         .map(|spec| {
             let executables = component_executables(&spec.id);
@@ -779,7 +782,7 @@ pub fn manage_component<F: FnMut(InstallProgress)>(
         "install" | "repair" | "update" | "rollback" => action,
         other => return Err(format!("unknown component action: {other}")),
     };
-    let spec = components()
+    let spec = active_components(storage_root)
         .into_iter()
         .find(|item| item.id == component_id)
         .ok_or_else(|| format!("unknown component: {component_id}"))?;

@@ -9,10 +9,12 @@ use uaw_core::backups::{
     BackupExportResult, BackupImportPreview, BackupNotice, BackupService, BackupSummary,
     BackupTransferProgress, RestoreStageResult,
 };
+use uaw_core::catalog::{
+    active_components, catalog_status, check_catalog, CatalogCheckResult, CatalogStatus,
+};
 use uaw_core::comfy::{ComfyJobView, ComfyService};
 use uaw_core::components::{
-    component_states, components, manage_component, ComponentInstallResult, ComponentSpec,
-    ComponentState,
+    component_states, manage_component, ComponentInstallResult, ComponentSpec, ComponentState,
 };
 use uaw_core::documents::{
     ConvertDocumentInput, CreateDocumentInput, DocumentContent, DocumentHistoryEntry, DocumentInfo,
@@ -169,6 +171,7 @@ struct DesktopState {
     backups: Arc<BackupService>,
     backup_transfers: Arc<BackupTransferRegistry>,
     offline_packs: Arc<OfflinePackRegistry>,
+    catalog_check_lock: Arc<Mutex<()>>,
 }
 
 #[tauri::command]
@@ -930,8 +933,15 @@ async fn p4_comfy_engine_check(
 }
 
 #[tauri::command]
-fn p5_components_catalog() -> Vec<ComponentSpec> {
-    components()
+fn p5_components_catalog(state: State<'_, DesktopState>) -> Result<Vec<ComponentSpec>, String> {
+    let storage_root = state
+        .core
+        .lock()
+        .map_err(|_| "Core state is unavailable".to_owned())?
+        .storage_root()
+        .to_path_buf();
+    let result = active_components(&storage_root);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -942,7 +952,41 @@ fn p5_component_states(state: State<'_, DesktopState>) -> Result<Vec<ComponentSt
         .map_err(|_| "Core state is unavailable".to_owned())?
         .storage_root()
         .to_path_buf();
-    Ok(component_states(&storage_root))
+    let result = component_states(&storage_root);
+    Ok(result)
+}
+
+#[tauri::command]
+fn p5_catalog_status(state: State<'_, DesktopState>) -> Result<CatalogStatus, String> {
+    let (storage_root, source_url) = {
+        let core = state
+            .core
+            .lock()
+            .map_err(|_| "Core state is unavailable".to_owned())?;
+        (core.storage_root().to_path_buf(), core.catalog_source_url())
+    };
+    let result = catalog_status(&storage_root, source_url.as_deref());
+    Ok(result)
+}
+
+#[tauri::command]
+async fn p5_catalog_check(state: State<'_, DesktopState>) -> Result<CatalogCheckResult, String> {
+    let (storage_root, source_url) = {
+        let core = state
+            .core
+            .lock()
+            .map_err(|_| "Core state is unavailable".to_owned())?;
+        (core.storage_root().to_path_buf(), core.catalog_source_url())
+    };
+    let lock = Arc::clone(&state.catalog_check_lock);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock
+            .lock()
+            .map_err(|_| "catalog-check-unavailable".to_owned())?;
+        check_catalog(&storage_root, source_url.as_deref())
+    })
+    .await
+    .map_err(|error| format!("catalog-check-worker-failed: {error}"))?
 }
 
 #[tauri::command]
@@ -1208,47 +1252,65 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             configure_bundled_runtime(app.handle());
-            let application = P0Application::start().map_err(std::io::Error::other)?;
+            let application = P0Application::start()
+                .map_err(|error| std::io::Error::other(format!("cannot start core: {error}")))?;
             let p1 = Arc::new(
-                P1Service::open(application.storage_root()).map_err(std::io::Error::other)?,
+                P1Service::open(application.storage_root()).map_err(|error| {
+                    std::io::Error::other(format!("cannot open P1 service: {error}"))
+                })?,
             );
-            let tools = Arc::new(
-                ToolGateway::open(application.storage_root()).map_err(std::io::Error::other)?,
-            );
-            let documents =
-                DocumentService::open(application.storage_root()).map_err(std::io::Error::other)?;
+            let tools = Arc::new(ToolGateway::open(application.storage_root()).map_err(
+                |error| std::io::Error::other(format!("cannot open tool gateway: {error}")),
+            )?);
+            let documents = DocumentService::open(application.storage_root()).map_err(|error| {
+                std::io::Error::other(format!("cannot open document service: {error}"))
+            })?;
             let agent = Arc::new(
                 AgentService::open(
                     application.storage_root(),
                     Arc::clone(&tools),
                     Arc::clone(&p1),
                 )
-                .map_err(std::io::Error::other)?,
+                .map_err(|error| {
+                    std::io::Error::other(format!("cannot open agent service: {error}"))
+                })?,
             );
             let mcp = Arc::new(
-                McpService::open(application.storage_root()).map_err(std::io::Error::other)?,
+                McpService::open(application.storage_root()).map_err(|error| {
+                    std::io::Error::other(format!("cannot open MCP service: {error}"))
+                })?,
             );
-            let media = Arc::new(
-                FfmpegService::open(application.storage_root()).map_err(std::io::Error::other)?,
-            );
+            let media = Arc::new(FfmpegService::open(application.storage_root()).map_err(
+                |error| std::io::Error::other(format!("cannot open media service: {error}")),
+            )?);
             let comfy = Arc::new(
-                ComfyService::from_environment_with_storage(application.storage_root())
-                    .map_err(std::io::Error::other)?,
+                ComfyService::from_environment_with_storage(application.storage_root()).map_err(
+                    |error| std::io::Error::other(format!("cannot open ComfyUI service: {error}")),
+                )?,
             );
             let engines = Arc::new(
-                EngineSupervisor::open(application.storage_root(), Arc::clone(&comfy))
-                    .map_err(std::io::Error::other)?,
+                EngineSupervisor::open(application.storage_root(), Arc::clone(&comfy)).map_err(
+                    |error| {
+                        std::io::Error::other(format!("cannot open engine supervisor: {error}"))
+                    },
+                )?,
             );
             let external = Arc::new(
-                ExternalEngineService::open(application.storage_root())
-                    .map_err(std::io::Error::other)?,
+                ExternalEngineService::open(application.storage_root()).map_err(|error| {
+                    std::io::Error::other(format!("cannot open external engine service: {error}"))
+                })?,
             );
-            let backups = Arc::new(
-                BackupService::open(application.storage_root()).map_err(std::io::Error::other)?,
-            );
+            let backups = Arc::new(BackupService::open(application.storage_root()).map_err(
+                |error| std::io::Error::other(format!("cannot open backup service: {error}")),
+            )?);
             let auto_start = Arc::clone(&engines);
             let queue_worker = Arc::clone(&comfy);
             let recovery_agent = Arc::clone(&agent);
+            let catalog_root = application.storage_root().to_path_buf();
+            let catalog_source = application.catalog_source_url();
+            let catalog_check_lock = Arc::new(Mutex::new(()));
+            let background_catalog_lock = Arc::clone(&catalog_check_lock);
+            let background_catalog_app = app.handle().clone();
             app.manage(DesktopState {
                 core: Mutex::new(application),
                 p1,
@@ -1264,6 +1326,7 @@ pub fn run() {
                 backups,
                 backup_transfers: Arc::new(BackupTransferRegistry::default()),
                 offline_packs: Arc::new(OfflinePackRegistry::default()),
+                catalog_check_lock,
             });
             recovery_agent.recover_in_background();
             std::thread::Builder::new()
@@ -1272,10 +1335,44 @@ pub fn run() {
                     let _ = queue_worker.process_queue_once();
                     std::thread::sleep(std::time::Duration::from_secs(2));
                 })
-                .map_err(std::io::Error::other)?;
+                .map_err(|error| {
+                    std::io::Error::other(format!("cannot start ComfyUI queue worker: {error}"))
+                })?;
             std::thread::spawn(move || {
                 let _ = auto_start.start_comfyui();
             });
+            if let Some(source_url) = catalog_source {
+                std::thread::Builder::new()
+                    .name("uaw-catalog-updates".to_owned())
+                    .spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        loop {
+                            let result = background_catalog_lock.lock().ok().and_then(|_guard| {
+                                check_catalog(&catalog_root, Some(source_url.as_str())).ok()
+                            });
+                            if let Some(result) = result {
+                                if !result.updates.is_empty() {
+                                    let names = result
+                                        .updates
+                                        .iter()
+                                        .map(|item| item.name.clone())
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    let _ = background_catalog_app.emit(
+                                        "uaw://update-available",
+                                        json!({"components": names, "updates": result.updates}),
+                                    );
+                                }
+                            }
+                            std::thread::sleep(std::time::Duration::from_secs(6 * 60 * 60));
+                        }
+                    })
+                    .map_err(|error| {
+                        std::io::Error::other(format!(
+                            "cannot start catalog update worker: {error}"
+                        ))
+                    })?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1352,6 +1449,8 @@ pub fn run() {
             p5_components_catalog,
             p5_component_states,
             p5_component_install,
+            p5_catalog_status,
+            p5_catalog_check,
             p5_system_load,
             backup_list,
             backup_create,

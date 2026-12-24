@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod backups;
+pub mod catalog;
 pub mod comfy;
 pub mod components;
 pub mod config;
@@ -42,6 +43,7 @@ pub struct P0Application {
     database: Database,
     runtime: PythonRuntime,
     policy: PermissionPolicy,
+    catalog_source_url: Option<String>,
     shutdown: bool,
 }
 
@@ -148,6 +150,7 @@ impl P0Application {
             json!({"python_pid": runtime.pid()}),
         );
         Ok(Self {
+            catalog_source_url: config.catalog_source_url.clone(),
             config,
             _storage_root: storage_root,
             logger,
@@ -194,6 +197,13 @@ impl P0Application {
 
     pub fn storage_root(&self) -> &Path {
         &self.config.storage_root
+    }
+
+    pub fn catalog_source_url(&self) -> Option<String> {
+        std::env::var(crate::catalog::CATALOG_SOURCE_ENV)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| self.catalog_source_url.clone())
     }
 
     pub fn shutdown(&mut self) -> Result<(), String> {

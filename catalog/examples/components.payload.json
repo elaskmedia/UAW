@@ -1,0 +1,91 @@
+{
+  "catalog_schema_version": 1,
+  "release_channel": "stable",
+  "generated_at": "2026-12-24T12:00:00Z",
+  "catalog_version": 2026122401,
+  "signing_key_id": "uaw-catalog-2026-01",
+  "components": [
+    {
+      "id": "ffmpeg",
+      "name": "FFmpeg 9.0.2",
+      "description": "Аудио и видео: конвертация, извлечение кадров, работа с дорожками.",
+      "version": "9.0.2",
+      "homepage": "https://www.gyan.dev/ffmpeg/builds/",
+      "note": "Сборка essentials с gyan.dev — её рекомендует ffmpeg.org для Windows.",
+      "variants": [
+        {
+          "id": "default",
+          "label": "Windows x64",
+          "url": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip",
+          "sha256": "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba",
+          "size_bytes": 114768076
+        }
+      ]
+    },
+    {
+      "id": "blender",
+      "name": "Blender 4.5 LTS",
+      "description": "3D: конвертация моделей STL, OBJ, GLTF и GLB.",
+      "version": "4.5.12",
+      "homepage": "https://download.blender.org/release/Blender4.5/",
+      "note": "Официальная portable-сборка Blender Foundation, без установщика и прав администратора.",
+      "variants": [
+        {
+          "id": "default",
+          "label": "Windows x64",
+          "url": "https://download.blender.org/release/Blender4.5/blender-4.5.12-windows-x64.zip",
+          "sha256": "317ef64e7a2c3cc79ec810c766ae9828aff865bea78039dc695b3f1118c34b4f",
+          "size_bytes": 398917359
+        }
+      ]
+    },
+    {
+      "id": "freecad",
+      "name": "FreeCAD 26.3",
+      "description": "CAD: экспорт FCStd → STEP через FreeCADCmd.",
+      "version": "26.3",
+      "homepage": "https://www.freecad.org/downloads.php",
+      "note": "Официальный portable-архив FreeCAD с GitHub Releases.",
+      "variants": [
+        {
+          "id": "default",
+          "label": "Windows x64",
+          "url": "https://github.com/FreeCAD/FreeCAD/releases/download/26.3/FreeCAD_26.3-Windows-x86_64.7z",
+          "sha256": "097f7bb05e43770583599ed9f079ae3a70649be23a776fa7c426cb33c3413a5a",
+          "size_bytes": 361281290
+        }
+      ]
+    },
+    {
+      "id": "comfyui",
+      "name": "ComfyUI 0.49.0",
+      "description": "Генерация изображений: локальный ComfyUI с собственным Python.",
+      "version": "0.49.0",
+      "homepage": "https://github.com/Comfy-Org/ComfyUI/releases",
+      "note": "Портативная сборка; вариант выбирается по видеокарте (NVIDIA, AMD или Intel).",
+      "variants": [
+        {
+          "id": "nvidia",
+          "label": "NVIDIA GPU",
+          "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.49.0/ComfyUI_windows_portable_nvidia.7z",
+          "sha256": "e9b0c0ca2cb171082f814489e106e377aaa20034aa3a9acb3ffd32667e95405d",
+          "size_bytes": 2061674932
+        },
+        {
+          "id": "amd",
+          "label": "AMD GPU",
+          "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.49.0/ComfyUI_windows_portable_amd.7z",
+          "sha256": "3bc31e33469ad9872cda1b7bd1be7ee05f462135dc1014ca5217dcad5f8e4cef",
+          "size_bytes": 1678968836
+        },
+        {
+          "id": "intel",
+          "label": "Intel GPU",
+          "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.49.0/ComfyUI_windows_portable_intel.7z",
+          "sha256": "93844b395fbb93b2c13473634c15ebcffcbc29302cc4fb217543922c355ff68c",
+          "size_bytes": 1493782742
+        }
+      ]
+    }
+  ]
+}

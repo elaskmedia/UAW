@@ -5,9 +5,10 @@
 //! и SHA-256 каждого файла и только после этого активирует компоненты общим
 //! механизмом установки.
 
+use crate::catalog::active_components;
 use crate::components::{
-    activate_prepared_component, component_executables, component_states, components,
-    recover_components, ComponentSpec,
+    activate_prepared_component, component_executables, component_states, recover_components,
+    ComponentSpec,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -531,7 +532,7 @@ fn destination_is_inside_storage(storage_root: &Path, destination: &Path) -> Res
 pub fn offline_pack_candidates(storage_root: &Path) -> Result<Vec<OfflinePackCandidate>, String> {
     let states = component_states(storage_root);
     let mut candidates = Vec::new();
-    for spec in components() {
+    for spec in active_components(storage_root) {
         let Some(state) = states.iter().find(|state| state.id == spec.id) else {
             continue;
         };
@@ -654,7 +655,7 @@ pub fn export_offline_pack<F: FnMut(OfflinePackProgress)>(
         );
     }
     let states = component_states(storage_root);
-    let catalog = components();
+    let catalog = active_components(storage_root);
     let mut selected = Vec::new();
     let mut seen = HashSet::new();
     for id in component_ids {
@@ -1003,7 +1004,7 @@ fn read_manifest(
     Ok(manifest)
 }
 
-fn validate_pack(path: &Path) -> Result<ValidatedPack, String> {
+fn validate_pack(path: &Path, catalog: &[ComponentSpec]) -> Result<ValidatedPack, String> {
     let file = File::open(path)
         .map_err(|error| format!("offline-pack-invalid: cannot open package: {error}"))?;
     let mut archive = ZipArchive::new(file)
@@ -1080,7 +1081,6 @@ fn validate_pack(path: &Path) -> Result<ValidatedPack, String> {
         .filter(|entry| entry.kind != "manifest")
         .map(|entry| (entry.relative.to_lowercase(), entry))
         .collect();
-    let catalog = components();
     let mut component_ids = HashSet::new();
     let mut expected_entries = HashSet::new();
     let mut unpacked_size_bytes = 0u64;
@@ -1229,9 +1229,9 @@ pub fn preview_offline_pack(
     storage_root: &Path,
     source: &Path,
 ) -> Result<OfflinePackPreview, String> {
-    let validated = validate_pack(source)?;
+    let catalog = active_components(storage_root);
+    let validated = validate_pack(source, &catalog)?;
     let states = component_states(storage_root);
-    let catalog = components();
     let components = validated
         .manifest
         .components
@@ -1433,7 +1433,8 @@ pub fn install_offline_pack<F: FnMut(OfflinePackProgress)>(
     mut on_progress: F,
 ) -> Result<OfflinePackInstallResult, String> {
     check_cancel(cancel)?;
-    let validated = validate_pack(source)?;
+    let catalog = active_components(storage_root);
+    let validated = validate_pack(source, &catalog)?;
     recover_components(storage_root)
         .map_err(|error| format!("offline-pack-destination-error: {error}"))?;
     let states_before = component_states(storage_root);
@@ -1452,7 +1453,6 @@ pub fn install_offline_pack<F: FnMut(OfflinePackProgress)>(
             zip_entries.insert(entry.relative.to_lowercase(), entry.clone());
         }
     }
-    let catalog = components();
     let mut prepared = Vec::new();
     for component in &validated.manifest.components {
         let spec = catalog
@@ -1575,7 +1575,7 @@ pub fn install_offline_pack<F: FnMut(OfflinePackProgress)>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::manage_component;
+    use crate::components::{components, manage_component};
 
     fn install_fixture(
         root: &Path,

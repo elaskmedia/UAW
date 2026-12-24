@@ -30,6 +30,17 @@ type ComponentSpec = { id: string; name: string; description: string; version: s
 type ComponentInstallResult = { id: string; version: string; path: string; executable: string | null; already_installed: boolean; bytes: number };
 type ComponentState = { id: string; installed: boolean; present: boolean; version: string | null; variant: string | null; integrity: string; update_available: boolean; repair_available: boolean; rollback_available: boolean; previous_version: string | null; executable: string | null };
 type ComponentAction = "install" | "repair" | "update" | "rollback";
+type CatalogUpdate = { id: string; name: string; current_version: string | null; available_version: string; size_bytes: number };
+type CatalogStatus = { source_configured: boolean; source_url: string | null; active_source: string; catalog_version: number; generated_at: string | null; checked_at_unix_ms: number | null; last_error: string | null; updates: CatalogUpdate[] };
+type CatalogCheckResult = { changed: boolean; catalog_version: number; generated_at: string; checked_at_unix_ms: number; updates: CatalogUpdate[] };
+
+const catalogErrorKey = (reason: unknown) => {
+  const text = String(reason);
+  if (text.includes("catalog-source:not-configured") || text.includes("catalog-source:invalid")) return "updates.errorSource";
+  if (text.includes("catalog-network") || text.includes("catalog-http")) return "updates.errorNetwork";
+  if (text.includes("catalog-downgrade") || text.includes("catalog-conflict")) return "updates.errorSafety";
+  return "updates.errorInvalid";
+};
 
 const progressPercent = (value: InstallProgress | null) => (value && value.total ? Math.min(100, Math.round((value.downloaded / value.total) * 100)) : 0);
 
@@ -427,6 +438,7 @@ function App() {
   const [installProgress, setInstallProgress] = useState<InstallProgress | null>(null);
   const [componentCatalog, setComponentCatalog] = useState<ComponentSpec[]>([]);
   const [componentStates, setComponentStates] = useState<ComponentState[]>([]);
+  const [catalogStatus, setCatalogStatus] = useState<CatalogStatus | null>(null);
   const [componentChoice, setComponentChoice] = useState<Record<string, string>>({});
   const [componentBusy, setComponentBusy] = useState<string | null>(null);
   const [componentBusyAction, setComponentBusyAction] = useState<ComponentAction | null>(null);
@@ -514,6 +526,7 @@ function App() {
     void invoke<EngineRuntimeStatus>("p4_comfy_engine_status").then(setComfyRuntime).catch(() => undefined);
     void invoke<ComponentSpec[]>("p5_components_catalog").then((items) => setComponentCatalog(ensureArray<ComponentSpec>(items))).catch(() => undefined);
     void invoke<ComponentState[]>("p5_component_states").then((items) => setComponentStates(Array.isArray(items) ? items : [])).catch(() => undefined);
+    void invoke<CatalogStatus>("p5_catalog_status").then(setCatalogStatus).catch(() => undefined);
   }, [applyTasks]);
 
   useEffect(() => {
@@ -579,12 +592,15 @@ function App() {
     void listen<OllamaModelPullProgress>("uaw://model-pull-progress", (event) => {
       setModelPullProgress((current) => ({ ...current, [event.payload.model]: event.payload }));
     }).then((fn) => { unlistenModelPull = fn; });
-    void listen<{ version?: string }>("uaw://update-available", (event) => {
+    void listen<{ components?: string; updates?: CatalogUpdate[] }>("uaw://update-available", (event) => {
       notify(
         "update",
-        tRef.current("notify.updateTitle"),
-        tRef.current("notify.updateText", { version: event.payload.version ?? "" }),
+        tRef.current("updates.availableTitle"),
+        tRef.current("updates.availableText", { components: event.payload.components ?? "" }),
       );
+      void invoke<CatalogStatus>("p5_catalog_status").then(setCatalogStatus).catch(() => undefined);
+      void invoke<ComponentSpec[]>("p5_components_catalog").then((items) => setComponentCatalog(ensureArray<ComponentSpec>(items))).catch(() => undefined);
+      void invoke<ComponentState[]>("p5_component_states").then((items) => setComponentStates(Array.isArray(items) ? items : [])).catch(() => undefined);
     }).then((fn) => { unlistenUpdate = fn; });
     return () => {
       disposed = true;
@@ -671,7 +687,10 @@ function App() {
   }, [offlinePackDialog]);
 
   useEffect(() => {
-    if (view === "settings") void refreshBackups();
+    if (view === "settings") {
+      void refreshBackups();
+      void invoke<CatalogStatus>("p5_catalog_status").then(setCatalogStatus).catch(() => undefined);
+    }
     // Refresh only when the settings page opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
@@ -2023,6 +2042,32 @@ function App() {
     return comp.variants.some((item) => item.id === pick) ? pick : comp.variants[0].id;
   }
 
+  async function checkCatalogUpdates() {
+    setBusyAction("catalog-check");
+    try {
+      const result = await invoke<CatalogCheckResult>("p5_catalog_check");
+      const [status, catalog, states] = await Promise.all([
+        invoke<CatalogStatus>("p5_catalog_status"),
+        invoke<ComponentSpec[]>("p5_components_catalog"),
+        invoke<ComponentState[]>("p5_component_states"),
+      ]);
+      setCatalogStatus(status);
+      setComponentCatalog(ensureArray<ComponentSpec>(catalog));
+      setComponentStates(Array.isArray(states) ? states : []);
+      if (result.updates.length > 0) {
+        const names = result.updates.map((item) => item.name).join(", ");
+        notify("update", t("updates.availableTitle"), t("updates.availableText", { components: names }));
+      } else {
+        notify("success", t("updates.upToDateTitle"), t("updates.upToDateText"));
+      }
+    } catch (reason) {
+      void invoke<CatalogStatus>("p5_catalog_status").then(setCatalogStatus).catch(() => undefined);
+      notify("error", t("updates.checkFailedTitle"), t(catalogErrorKey(reason)));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   async function installComponent(comp: ComponentSpec, action: ComponentAction = "install") {
     const variant = componentChoice[comp.id] ?? recommendedVariant(comp);
     setComponentBusy(comp.id); setComponentBusyAction(action); setInstallProgress(null); setError(null);
@@ -2031,6 +2076,7 @@ function App() {
       const result = await invoke<ComponentInstallResult>("p5_component_install", { component: comp.id, variant, action });
       await refreshEngineState(comp.id === "comfyui");
       await invoke<ComponentState[]>("p5_component_states").then((items) => setComponentStates(Array.isArray(items) ? items : [])).catch(() => undefined);
+      void invoke<CatalogStatus>("p5_catalog_status").then(setCatalogStatus).catch(() => undefined);
       setComponentNotes((notes) => ({ ...notes, [comp.id]: result.already_installed ? t("msg.alreadyInstalled") : t("msg.done", { path: result.executable ?? result.path }) }));
       if (!result.already_installed) notify("success", t("notify.installCompleteTitle"), comp.name);
     } catch (reason) {
@@ -2350,6 +2396,36 @@ function App() {
                 }}>{t("settings.testNotification")}</button>
               </div>
             </div>
+            {advanced ? (
+              <div className="panel narrow update-panel">
+                <div className="section-heading">
+                  <div><h2>{t("updates.title")}</h2><p>{t("updates.text")}</p></div>
+                  {catalogStatus?.source_configured ? (
+                    <button className="secondary" type="button" disabled={busyAction === "catalog-check"} onClick={() => void checkCatalogUpdates()}>
+                      {busyAction === "catalog-check" ? t("updates.checking") : t("updates.check")}
+                    </button>
+                  ) : null}
+                </div>
+                {!catalogStatus ? null : !catalogStatus.source_configured ? (
+                  <p className="muted small">{t("updates.notConfigured")}</p>
+                ) : (
+                  <>
+                    <p className="muted small">
+                      {catalogStatus.last_error
+                        ? t(catalogErrorKey(catalogStatus.last_error))
+                        : catalogStatus.updates.length > 0
+                          ? t("updates.found", { count: catalogStatus.updates.length })
+                          : catalogStatus.catalog_version > 0
+                            ? t("updates.upToDate")
+                            : t("updates.ready")}
+                    </p>
+                    {catalogStatus.checked_at_unix_ms ? (
+                      <p className="muted small">{t("updates.lastChecked")}: {new Date(catalogStatus.checked_at_unix_ms).toLocaleString(localeTag, { dateStyle: "medium", timeStyle: "short" })}</p>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            ) : null}
             <form className="panel narrow" onSubmit={(event) => { event.preventDefault(); void saveGenerationSettings(); }}>
               <h2>{t("settings.generationTitle")}</h2><p>{t("settings.generationText")}</p>
               <div className="settings-grid">
