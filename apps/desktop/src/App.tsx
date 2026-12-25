@@ -213,12 +213,27 @@ type OfflinePackProgressStage = "scanning" | "packing" | "extracting" | "activat
 type OfflinePackProgress = { operation_id: string; stage: OfflinePackProgressStage; completed_bytes: number; total_bytes: number; component_id: string | null };
 type OfflinePackExportResult = { path: string; file_name: string; size_bytes: number; sha256: string; skipped_count: number };
 type OfflinePackPreviewComponent = { id: string; name: string; version: string; variant: string; size_bytes: number; installed: boolean; installed_version: string | null; installed_integrity: string };
-type OfflinePackPreview = { size_bytes: number; unpacked_size_bytes: number; created_at_unix_ms: number; app_version: string; components: OfflinePackPreviewComponent[]; skipped_count: number };
-type OfflinePackInstallResult = { components: Array<{ id: string; name: string; version: string; variant: string; size_bytes: number; path: string; executable: string | null }>; unpacked_size_bytes: number };
+type OfflinePackPreviewModel = { id: string; name: string; file_name: string; size_bytes: number; installed: boolean; integrity: string };
+type OfflinePackPreview = { size_bytes: number; unpacked_size_bytes: number; created_at_unix_ms: number; app_version: string; components: OfflinePackPreviewComponent[]; models: OfflinePackPreviewModel[]; skipped_count: number };
+type OfflinePackInstallResult = { components: Array<{ id: string; name: string; version: string; variant: string; size_bytes: number; path: string; executable: string | null }>; models: Array<{ id: string; name: string; file_name: string; size_bytes: number; path: string }>; unpacked_size_bytes: number };
 type OfflinePackDialog =
   | { kind: "export"; candidates: OfflinePackCandidate[]; selected: string[] }
   | { kind: "import"; source: string; file_name: string; preview: OfflinePackPreview };
 type OfflinePackErrorKind = "cancelled" | "invalid" | "unsupported" | "integrity" | "destination" | "untracked" | null;
+
+type SetupPlanItem = { id: string; name: string; kind: string; variant: string | null; version: string; size_bytes: number; installed: boolean; integrity: string; action: string; reason: string };
+type SetupPlan = { schema_version: string; profile: HardwareProfile; items: SetupPlanItem[]; estimated_download_bytes: number; all_ready: boolean; warnings: string[] };
+type SetupProgress = { operation_id: string; item_id: string; phase: string; downloaded_bytes: number; total_bytes: number | null; message: string };
+type SetupHealthCheck = { id: string; label: string; ok: boolean; detail: string };
+type ImageModelView = {
+  id: string; name: string; description: string; file_name: string; homepage: string; license: string; sha256: string;
+  size_bytes: number; min_ram_bytes: number; recommended_vram_bytes: number; recommended_width: number; recommended_height: number;
+  installed: boolean; integrity: string; compatible: boolean; resource_state: string; resource_note: string; recommended: boolean;
+};
+type ImageModelCatalogView = { schema_version: string; recommended_id: string; models: ImageModelView[] };
+type ImageModelDownloadProgress = { model_id: string; phase: string; downloaded_bytes: number; total_bytes: number; message: string };
+type ImageModelDownloadResult = { model_id: string; file_name: string; path: string; size_bytes: number; sha256: string; already_installed: boolean };
+type DistributionVerification = { manifest: { app_version: string; profile: string }; root: string; verified_files: number; verified_bytes: number };
 
 function classifyBackupError(reason: unknown): BackupErrorKind {
   const value = String(reason);
@@ -408,6 +423,19 @@ function App() {
   const [hardwareAdvice, setHardwareAdvice] = useState<HardwareProfileAdvice | null>(null);
   const [selectedHardwareProfile, setSelectedHardwareProfile] = useState<HardwareProfile | null>(null);
   const [hardwareProfileChoice, setHardwareProfileChoice] = useState<HardwareProfile | "auto">("auto");
+  const [setupPlan, setSetupPlan] = useState<SetupPlan | null>(null);
+  const [setupProgress, setSetupProgress] = useState<SetupProgress | null>(null);
+  const [setupHealth, setSetupHealth] = useState<SetupHealthCheck[]>([]);
+  const [imageModelCatalog, setImageModelCatalog] = useState<ImageModelCatalogView | null>(null);
+  const [imageModelProgress, setImageModelProgress] = useState<Record<string, ImageModelDownloadProgress>>({});
+  const [imageModelBusy, setImageModelBusy] = useState<string | null>(null);
+  const [imageModelCancelRequested, setImageModelCancelRequested] = useState(false);
+  const [imagePrompt, setImagePrompt] = useState("");
+  const [imageNegativePrompt, setImageNegativePrompt] = useState("");
+  const [imageSize, setImageSize] = useState("512x512");
+  const [imageSteps, setImageSteps] = useState("20");
+  const [imageCfg, setImageCfg] = useState("7");
+  const [imageSeed, setImageSeed] = useState(() => String(Date.now() % 1_000_000_000));
   const [hideSoftwareAdapters, setHideSoftwareAdapters] = useState(true);
   const [engines, setEngines] = useState<EngineStatus[]>([]);
   const [engineChecks, setEngineChecks] = useState<EngineCheck[]>([]);
@@ -452,6 +480,7 @@ function App() {
   const [offlinePackError, setOfflinePackError] = useState<string | null>(null);
   const [offlinePackProgress, setOfflinePackProgress] = useState<OfflinePackProgress | null>(null);
   const [offlinePackCancelRequested, setOfflinePackCancelRequested] = useState(false);
+  const [distributionCheck, setDistributionCheck] = useState<DistributionVerification | null>(null);
   const [cloudPreset, setCloudPreset] = useState("openai");
   const [cloudKey, setCloudKey] = useState("");
   const [cloudModel, setCloudModel] = useState("");
@@ -460,6 +489,7 @@ function App() {
   const selectedIdRef = useRef<number | null>(null);
   const backupOperationRef = useRef<string | null>(null);
   const offlinePackOperationRef = useRef<string | null>(null);
+  const imageModelOperationRef = useRef<string | null>(null);
   const tasksRef = useRef<AgentTask[]>([]);
   const toastIdRef = useRef(0);
   const tRef = useRef(t);
@@ -576,6 +606,8 @@ function App() {
     let unlistenInstall: (() => void) | undefined;
     let unlistenModelPull: (() => void) | undefined;
     let unlistenUpdate: (() => void) | undefined;
+    let unlistenSetup: (() => void) | undefined;
+    let unlistenImageModel: (() => void) | undefined;
     void listen<{ conversation_id: number; delta: string }>("uaw://chat-delta", (event) => {
       if (event.payload.conversation_id === selectedIdRef.current) {
         setStreamingText((current) => current + event.payload.delta);
@@ -592,6 +624,12 @@ function App() {
     void listen<OllamaModelPullProgress>("uaw://model-pull-progress", (event) => {
       setModelPullProgress((current) => ({ ...current, [event.payload.model]: event.payload }));
     }).then((fn) => { unlistenModelPull = fn; });
+    void listen<SetupProgress>("uaw://setup-progress", (event) => {
+      setSetupProgress(event.payload);
+    }).then((fn) => { unlistenSetup = fn; });
+    void listen<ImageModelDownloadProgress>("uaw://image-model-progress", (event) => {
+      setImageModelProgress((current) => ({ ...current, [event.payload.model_id]: event.payload }));
+    }).then((fn) => { unlistenImageModel = fn; });
     void listen<{ components?: string; updates?: CatalogUpdate[] }>("uaw://update-available", (event) => {
       notify(
         "update",
@@ -606,7 +644,7 @@ function App() {
       disposed = true;
       window.clearTimeout(minimumTimer);
       window.clearTimeout(leaveTimer);
-      unlistenDelta?.(); unlistenError?.(); unlistenInstall?.(); unlistenModelPull?.(); unlistenUpdate?.();
+      unlistenDelta?.(); unlistenError?.(); unlistenInstall?.(); unlistenModelPull?.(); unlistenUpdate?.(); unlistenSetup?.(); unlistenImageModel?.();
     };
   }, [notify]);
 
@@ -690,6 +728,9 @@ function App() {
     if (view === "settings") {
       void refreshBackups();
       void invoke<CatalogStatus>("p5_catalog_status").then(setCatalogStatus).catch(() => undefined);
+    }
+    if (view === "setup") {
+      void refreshSetupCenter();
     }
     // Refresh only when the settings page opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -786,6 +827,23 @@ function App() {
     } finally {
       setBusyAction(null);
     }
+  }
+
+  async function verifyOfflineDistribution() {
+    if (busyAction !== null) return;
+    setError(null); setNotice(null); setDistributionCheck(null);
+    try {
+      const selected = await open({ title: t("offlinePack.verifyTitle"), multiple: false, directory: true });
+      if (typeof selected !== "string") return;
+      setBusyAction("distribution-verify");
+      const result = await invoke<DistributionVerification>("p10_verify_distribution", { directory: selected });
+      setDistributionCheck(result);
+      setNotice(t("offlinePack.verified", { version: result.manifest.app_version, count: result.verified_files }));
+      notify("success", t("offlinePack.verifiedTitle"), result.manifest.profile);
+    } catch (reason) {
+      setError(`${t("offlinePack.verifyFailed")} ${String(reason)}`);
+      notify("error", t("offlinePack.verifyFailedTitle"), String(reason));
+    } finally { setBusyAction(null); }
   }
 
   function closeOfflinePackDialog() {
@@ -1771,6 +1829,124 @@ function App() {
     finally { setBusyAction(null); }
   }
 
+  async function refreshSetupCenter() {
+    try {
+      const [plan, models, health, setup] = await Promise.all([
+        invoke<SetupPlan>("p4_setup_plan"),
+        invoke<ImageModelCatalogView>("p5_image_model_catalog"),
+        invoke<SetupHealthCheck[]>("p4_setup_health"),
+        invoke<HardwareSetupView>("p4_hardware_setup"),
+      ]);
+      setSetupPlan(plan);
+      setImageModelCatalog(models);
+      setSetupHealth(ensureArray<SetupHealthCheck>(health));
+      setHardware(setup.hardware);
+      setHardwareAdvice(setup.advice);
+      setSelectedHardwareProfile(setup.selected_profile);
+      if (setup.selected_profile) setHardwareProfileChoice(setup.selected_profile);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function runBaseSetup() {
+    if (busyAction !== null) return;
+    const profile = hardwareProfileChoice === "auto"
+      ? selectedHardwareProfile ?? hardwareAdvice?.recommended_profile ?? null
+      : hardwareProfileChoice;
+    if (!profile) {
+      setError(t("setup.noProfile"));
+      return;
+    }
+    const operationId = createOfflinePackOperationId();
+    setBusyAction("setup-run"); setError(null); setNotice(null); setSetupProgress(null);
+    try {
+      const plan = await invoke<SetupPlan>("p4_setup_run_base", { profile, operationId });
+      setSetupPlan(plan);
+      const [models, health] = await Promise.all([
+        invoke<ImageModelCatalogView>("p5_image_model_catalog"),
+        invoke<SetupHealthCheck[]>("p4_setup_health"),
+      ]);
+      setImageModelCatalog(models);
+      setSetupHealth(ensureArray<SetupHealthCheck>(health));
+      await refreshEngineState(true);
+      notify("success", t("setup.completedTitle"), t("setup.completedText"));
+    } catch (reason) {
+      setError(String(reason));
+      notify("error", t("setup.failedTitle"), String(reason));
+      await refreshSetupCenter();
+    } finally {
+      setBusyAction(null); setSetupProgress(null);
+    }
+  }
+
+  async function downloadImageModel(model: ImageModelView) {
+    if (imageModelOperationRef.current !== null) return;
+    const operationId = createOfflinePackOperationId();
+    imageModelOperationRef.current = operationId;
+    setImageModelBusy(model.id); setImageModelCancelRequested(false); setError(null);
+    try {
+      const result = await invoke<ImageModelDownloadResult>("p5_image_model_download", { modelId: model.id, operationId });
+      const catalog = await invoke<ImageModelCatalogView>("p5_image_model_catalog");
+      setImageModelCatalog(catalog);
+      setImageModelProgress((current) => ({ ...current, [model.id]: { model_id: model.id, phase: "done", downloaded_bytes: result.size_bytes, total_bytes: result.size_bytes, message: result.already_installed ? t("imageModels.alreadyReady") : t("imageModels.ready") } }));
+      notify("success", t("imageModels.downloadedTitle"), model.name);
+    } catch (reason) {
+      if (!String(reason).includes("cancelled")) {
+        setError(String(reason));
+        notify("error", t("imageModels.downloadFailedTitle"), String(reason));
+      }
+      setImageModelProgress((current) => ({ ...current, [model.id]: { model_id: model.id, phase: "paused", downloaded_bytes: current[model.id]?.downloaded_bytes ?? 0, total_bytes: model.size_bytes, message: String(reason).includes("cancelled") ? t("imageModels.cancelled") : String(reason) } }));
+    } finally {
+      imageModelOperationRef.current = null;
+      setImageModelBusy(null); setImageModelCancelRequested(false);
+    }
+  }
+
+  async function cancelImageModelDownload() {
+    const operationId = imageModelOperationRef.current;
+    if (!operationId || imageModelCancelRequested) return;
+    setImageModelCancelRequested(true);
+    try {
+      const accepted = await invoke<boolean>("p5_image_model_download_cancel", { operationId });
+      if (!accepted) setImageModelCancelRequested(false);
+    } catch { setImageModelCancelRequested(false); }
+  }
+
+  async function removeImageModel(model: ImageModelView) {
+    if (!window.confirm(t("imageModels.confirmRemove", { name: model.name }))) return;
+    setBusyAction(`image-remove-${model.id}`); setError(null);
+    try {
+      await invoke("p5_image_model_remove", { modelId: model.id });
+      setImageModelCatalog(await invoke<ImageModelCatalogView>("p5_image_model_catalog"));
+    } catch (reason) { setError(String(reason)); }
+    finally { setBusyAction(null); }
+  }
+
+  async function generateImage() {
+    const selected = imageModelCatalog?.models.find((model) => model.installed && model.compatible) ?? imageModelCatalog?.models.find((model) => model.installed);
+    if (!selected) { setError(t("imageModels.downloadFirst")); return; }
+    const [width, height] = imageSize.split("x").map(Number);
+    setBusyAction("image-generate"); setError(null); setNotice(null);
+    try {
+      const job = await invoke<ComfyJob>("p5_image_generate", {
+        request: {
+          model_id: selected.id,
+          prompt: imagePrompt,
+          negative_prompt: imageNegativePrompt,
+          width, height,
+          steps: Number(imageSteps),
+          cfg_scale: Number(imageCfg),
+          seed: Number(imageSeed) || Math.floor(Math.random() * 1_000_000_000),
+        },
+      });
+      setComfyJobs(ensureArray<ComfyJob>(await invoke("p5_comfy_jobs", { limit: 30 })));
+      setImageSeed(String(Math.floor(Math.random() * 1_000_000_000)));
+      notify("success", t("imageModels.queuedTitle"), t("imageModels.queuedText", { id: job.id }));
+    } catch (reason) { setError(String(reason)); }
+    finally { setBusyAction(null); }
+  }
+
   async function convertMedia() {
     setBusyAction("media-convert"); setError(null); setMediaResult("");
     try { setMediaResult(JSON.stringify(await invoke("p4_media_convert", { input: { source: mediaSource, destination: mediaDestination, start_seconds: null, duration_seconds: null } }), null, 2)); }
@@ -2635,6 +2811,105 @@ function App() {
         {view === "setup" ? (
           <div className="page-scroll">
             <div className="section-heading"><div><h2>{t("setup.title")}</h2><p>{t("setup.subtitle")}</p></div><button className="primary" onClick={() => void loadHardware()} disabled={busyAction === "hardware"}>{t("setup.refresh")}</button></div>
+            <div className="panel setup-runner">
+              <div className="section-heading">
+                <div>
+                  <h2>{t("setup.autoTitle")}</h2>
+                  <p>{t("setup.autoText")}</p>
+                </div>
+                {setupPlan ? <span className={`badge ${setupPlan.all_ready ? "local" : ""}`}>{setupPlan.all_ready ? t("setup.ready") : t("setup.needsInstall")}</span> : null}
+              </div>
+              {setupPlan ? (
+                <>
+                  <div className="setup-plan-list" role="list">
+                    {setupPlan.items.map((item) => (
+                      <div className="offline-pack-row review" role="listitem" key={item.id}>
+                        <span className="offline-pack-row-main"><strong>{item.name}</strong><small>{item.reason}{item.variant ? ` · ${item.variant}` : ""}</small></span>
+                        <span className={`badge ${item.installed ? "local" : item.integrity === "damaged" ? "warning" : ""}`}>{item.installed ? t("common.installed") : item.action === "repair" ? t("setup.repair") : item.action === "update" ? t("setup.update") : t("common.notInstalled")}</span>
+                        <span className="offline-pack-row-size">{item.size_bytes > 0 ? formatSize(item.size_bytes) : "—"}</span>
+                      </div>
+                    ))}
+                  </div>
+                  {setupPlan.warnings.map((warning) => <p className="muted small" key={warning}>{warning}</p>)}
+                  {!setupPlan.all_ready ? (
+                    <div className="form-actions">
+                      <button className="primary" onClick={() => void runBaseSetup()} disabled={busyAction !== null}>
+                        {busyAction === "setup-run" ? t("setup.running") : t("setup.installBase", { size: formatSize(setupPlan.estimated_download_bytes) })}
+                      </button>
+                    </div>
+                  ) : null}
+                  {busyAction === "setup-run" && setupProgress ? (
+                    <div className="install-progress" role="status" aria-live="polite">
+                      <div className="install-bar"><span style={{ width: `${setupProgress.total_bytes ? Math.min(100, Math.round((setupProgress.downloaded_bytes / setupProgress.total_bytes) * 100)) : 0}%` }} /></div>
+                      <span className="muted">{setupProgress.message}</span>
+                    </div>
+                  ) : null}
+                  {setupHealth.length ? (
+                    <div className="setup-health" aria-label={t("setup.healthTitle")}>
+                      {setupHealth.map((check) => <span className={`health-chip ${check.ok ? "ok" : "warning"}`} key={check.id} title={check.detail}>{check.ok ? "✓" : "!"} {check.label}</span>)}
+                    </div>
+                  ) : null}
+                </>
+              ) : <p className="muted">{t("setup.loading")}</p>}
+            </div>
+            <div className="panel image-studio">
+              <div className="section-heading">
+                <div>
+                  <h2>{t("imageModels.title")}</h2>
+                  <p>{t("imageModels.subtitle")}</p>
+                </div>
+                <span className="badge local">{t("imageModels.localBadge")}</span>
+              </div>
+              <div className="provider-grid">
+                {(imageModelCatalog?.models ?? []).map((model) => {
+                  const progress = imageModelProgress[model.id];
+                  const busy = imageModelBusy === model.id;
+                  const percent = progress?.total_bytes ? Math.min(100, Math.round((progress.downloaded_bytes / progress.total_bytes) * 100)) : 0;
+                  return (
+                    <article className="card image-model-card" key={model.id}>
+                      <div className="card-top"><strong>{model.name}</strong><span className={`badge ${model.installed ? "local" : model.compatible ? "" : "warning"}`}>{model.installed ? t("common.installed") : model.compatible ? formatSize(model.size_bytes) : t("imageModels.notCompatible")}</span></div>
+                      <p>{model.description}</p>
+                      <p className="muted small">{t("imageModels.requirements", { ram: gibibytes(model.min_ram_bytes), vram: gibibytes(model.recommended_vram_bytes) })}</p>
+                      <p className="muted small">{model.resource_note}</p>
+                      <p className="muted small">{t("imageModels.license", { license: model.license })}</p>
+                      {busy && progress ? (
+                        <div className="install-progress" role="status" aria-live="polite">
+                          <div className="install-bar"><span style={{ width: `${percent}%` }} /></div>
+                          <span className="muted">{progress.message} · {percent}%</span>
+                        </div>
+                      ) : progress && progress.phase === "paused" ? <p className="muted small">{progress.message}</p> : null}
+                      <div className="card-actions">
+                        {!model.installed ? (
+                          busy ? <button className="secondary" onClick={() => void cancelImageModelDownload()} disabled={imageModelCancelRequested}>{imageModelCancelRequested ? t("imageModels.cancelling") : t("imageModels.cancel")}</button>
+                            : <button className="primary" onClick={() => void downloadImageModel(model)} disabled={!model.compatible || imageModelBusy !== null}>{t("imageModels.download")}</button>
+                        ) : (
+                          <button className="secondary" onClick={() => void removeImageModel(model)} disabled={busyAction !== null || imageModelBusy !== null}>{t("imageModels.remove")}</button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+              {imageModelCatalog?.models.some((model) => model.installed && model.compatible) ? (
+                <div className="image-compose">
+                  <div className="section-heading"><div><h3>{t("imageModels.composeTitle")}</h3><p>{t("imageModels.composeText")}</p></div></div>
+                  <label>{t("imageModels.prompt")}<textarea rows={3} maxLength={4000} value={imagePrompt} onChange={(event) => setImagePrompt(event.target.value)} placeholder={t("imageModels.promptPlaceholder")} /></label>
+                  <label>{t("imageModels.negative")}<input maxLength={2000} value={imageNegativePrompt} onChange={(event) => setImageNegativePrompt(event.target.value)} placeholder={t("imageModels.negativePlaceholder")} /></label>
+                  <div className="image-options">
+                    <label>{t("imageModels.size")}<Select value={imageSize} onChange={setImageSize} options={[{ value: "512x512", label: "512 × 512" }, { value: "512x768", label: "512 × 768" }, { value: "768x512", label: "768 × 512" }, { value: "768x768", label: "768 × 768" }]} /></label>
+                    <label>{t("imageModels.steps")}<input type="number" min={1} max={60} value={imageSteps} onChange={(event) => setImageSteps(event.target.value)} /></label>
+                    <label>CFG<input type="number" min={0} max={20} step={0.5} value={imageCfg} onChange={(event) => setImageCfg(event.target.value)} /></label>
+                    <label>{t("imageModels.seed")}<input inputMode="numeric" value={imageSeed} onChange={(event) => setImageSeed(event.target.value.replace(/\D/g, "").slice(0, 18))} /></label>
+                  </div>
+                  <div className="form-actions"><button className="primary" onClick={() => void generateImage()} disabled={busyAction !== null || !imagePrompt.trim()}>{busyAction === "image-generate" ? t("imageModels.generating") : t("imageModels.generate")}</button></div>
+                  {comfyJobs.length ? (
+                    <div className="image-job-list">
+                      {comfyJobs.slice(0, 4).map((job) => <div className="image-job" key={job.id}><span className={`task-status ${job.status}`}>{comfyJobStatusLabel(job.status)}</span><span>{job.label}</span>{job.outputs?.files?.length ? <small>{t("imageModels.savedFiles", { count: job.outputs.files.length })}</small> : job.error ? <small>{job.error}</small> : null}</div>)}
+                    </div>
+                  ) : null}
+                </div>
+              ) : <p className="muted small">{t("imageModels.downloadHint")}</p>}
+            </div>
             <div className="panel">
               <h2>{t("setup.componentsTitle")}</h2>
               <p className="muted">{t("setup.componentsText")}</p>
@@ -2695,9 +2970,13 @@ function App() {
                   <button className="secondary" onClick={() => void chooseOfflinePackImport()} disabled={busyAction !== null}>
                     <Icon name="import" size={16} />{busyAction === "offline-pack-preview" ? t("offlinePack.preparingImport") : t("offlinePack.import")}
                   </button>
+                  <button className="secondary" onClick={() => void verifyOfflineDistribution()} disabled={busyAction !== null}>
+                    <Icon name="lock" size={16} />{busyAction === "distribution-verify" ? t("offlinePack.verifying") : t("offlinePack.verify")}
+                  </button>
                 </div>
               </div>
-              <p className="muted small">{t("offlinePack.hint")}</p>
+              <p className="muted small">{t("offlinePack.hintWithModels")}</p>
+              {distributionCheck ? <p className="muted small">{t("offlinePack.verified", { version: distributionCheck.manifest.app_version, count: distributionCheck.verified_files })}</p> : null}
             </div>
             {hardware ? (
               <div className="panel">
@@ -2948,7 +3227,9 @@ function App() {
         const transferring = busyAction === "offline-pack-export" || busyAction === "offline-pack-install";
         const isExport = offlinePackDialog.kind === "export";
         const progress = offlinePackPercent(offlinePackProgress);
-        const selectedCount = offlinePackDialog.kind === "export" ? offlinePackDialog.selected.length : offlinePackDialog.preview.components.length;
+        const selectedCount = offlinePackDialog.kind === "export"
+          ? offlinePackDialog.selected.length
+          : offlinePackDialog.preview.components.length + (offlinePackDialog.preview.models?.length ?? 0);
         return (
           <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="offline-pack-title" onClick={closeOfflinePackDialog}>
             <div className="modal backup-transfer-modal offline-pack-modal" onClick={(event) => event.stopPropagation()}>
@@ -3017,6 +3298,17 @@ function App() {
                       );
                     })}
                   </div>
+                  {offlinePackDialog.preview.models?.length ? (
+                    <div className="offline-pack-list" role="list" aria-label={t("offlinePack.modelsTitle")}>
+                      {offlinePackDialog.preview.models.map((model) => (
+                        <div className="offline-pack-row review" role="listitem" key={model.id}>
+                          <span className="offline-pack-row-main"><strong>{model.name}</strong><small>{model.file_name}</small></span>
+                          <span className={`badge ${model.installed ? "local" : ""}`}>{model.installed ? t("common.installed") : t("common.notInstalled")}</span>
+                          <span className="offline-pack-row-size">{formatBackupSize(model.size_bytes)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
                 </>
               )}
 

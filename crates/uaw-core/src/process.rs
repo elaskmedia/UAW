@@ -469,10 +469,24 @@ pub fn minimal_environment() -> BTreeMap<String, String> {
 /// redirected to a Low-integrity scratch directory owned by the sandbox.
 pub fn sandboxed_environment(sandbox_temp: &Path) -> BTreeMap<String, String> {
     let mut env = minimal_environment();
-    let temp = sandbox_temp.to_string_lossy().into_owned();
+    let temp = external_path(sandbox_temp).to_string_lossy().into_owned();
     env.insert("TEMP".to_owned(), temp.clone());
     env.insert("TMP".to_owned(), temp);
     env
+}
+
+/// Removes the Windows verbatim prefix before passing a path to a helper.
+/// Rust's canonical paths use `\\?\C:\...`; Python and some native tools
+/// interpret that prefix incorrectly, especially when resolving relative paths.
+pub fn external_path(path: &Path) -> std::path::PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return std::path::PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return std::path::PathBuf::from(rest);
+    }
+    path.to_path_buf()
 }
 
 fn read_bounded<R: Read>(mut reader: R, limit: usize) -> io::Result<Vec<u8>> {
@@ -1043,6 +1057,22 @@ mod tests {
         .unwrap();
         assert!(!output.status.is_some_and(|status| status.success()));
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn external_path_removes_windows_verbatim_prefixes() {
+        assert_eq!(
+            external_path(Path::new(r"\\?\C:\Users\example\model.safetensors")),
+            PathBuf::from(r"C:\Users\example\model.safetensors")
+        );
+        assert_eq!(
+            external_path(Path::new(r"\\?\UNC\server\share\model.safetensors")),
+            PathBuf::from(r"\\server\share\model.safetensors")
+        );
+        assert_eq!(
+            external_path(Path::new(r"C:\Users\example\model.safetensors")),
+            PathBuf::from(r"C:\Users\example\model.safetensors")
+        );
     }
 
     #[test]

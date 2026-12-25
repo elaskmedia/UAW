@@ -16,16 +16,24 @@ use uaw_core::comfy::{ComfyJobView, ComfyService};
 use uaw_core::components::{
     component_states, manage_component, ComponentInstallResult, ComponentSpec, ComponentState,
 };
+use uaw_core::distribution::{verify_distribution_directory, DistributionVerification};
 use uaw_core::documents::{
     ConvertDocumentInput, CreateDocumentInput, DocumentContent, DocumentHistoryEntry, DocumentInfo,
     DocumentService, RestoreDocumentInput, SaveDocumentInput,
 };
-use uaw_core::engine_supervisor::{EngineCheck, EngineRuntimeStatus, EngineSupervisor};
+use uaw_core::engine_supervisor::{
+    EngineCheck, EngineLifecycle, EngineRuntimeStatus, EngineSupervisor,
+};
 use uaw_core::external_engines::{ExternalEngineService, ModelConvertInput};
 use uaw_core::hardware::{detect_engines_with_root, detect_hardware, EngineStatus, HardwareReport};
 use uaw_core::hardware_profile::{
     load_selected_profile, recommend_hardware_profile, save_selected_profile, HardwareProfile,
     HardwareSetupView,
+};
+use uaw_core::image_models::{
+    catalog_view_for_storage, download_model as download_image_model, prepare_generation,
+    remove_model as remove_image_model, ImageGenerationRequest, ImageModelCatalogView,
+    ImageModelDownloadResult,
 };
 use uaw_core::installer::install_ollama;
 use uaw_core::mcp::{McpCallInput, McpServerView, McpService, SaveMcpServerInput};
@@ -44,6 +52,10 @@ use uaw_core::ollama_setup::{ensure_ollama, is_listening, OllamaEnsure};
 use uaw_core::p1::{
     ConversationView, CreateConversationInput, GenerationSettings, MessageView, P1Service,
     ProviderView, SaveProviderInput, SendMessageInput, SendMessageResult,
+};
+use uaw_core::setup_center::{
+    build_setup_plan, health_checks as setup_health_checks, run_setup_plan, SetupHealthCheck,
+    SetupPlan, SetupProgress,
 };
 use uaw_core::system_monitor::{sample_system_load, ServerMonitorInput, SystemLoadSample};
 use uaw_core::tools::{
@@ -171,7 +183,17 @@ struct DesktopState {
     backups: Arc<BackupService>,
     backup_transfers: Arc<BackupTransferRegistry>,
     offline_packs: Arc<OfflinePackRegistry>,
+    image_downloads: Arc<OfflinePackRegistry>,
+    setup_runs: Arc<OfflinePackRegistry>,
     catalog_check_lock: Arc<Mutex<()>>,
+}
+
+fn desktop_storage_root(state: &DesktopState) -> Result<std::path::PathBuf, String> {
+    state
+        .core
+        .lock()
+        .map_err(|_| "Core state is unavailable".to_owned())
+        .map(|application| application.storage_root().to_path_buf())
 }
 
 #[tauri::command]
@@ -293,6 +315,16 @@ async fn offline_pack_install(
 #[tauri::command]
 fn offline_pack_cancel(state: State<'_, DesktopState>, operation_id: String) -> bool {
     state.offline_packs.cancel(&operation_id)
+}
+
+#[tauri::command]
+async fn p10_verify_distribution(directory: String) -> Result<DistributionVerification, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = Path::new(&directory);
+        verify_distribution_directory(root, &root.join("manifest.signed.json"))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -875,6 +907,109 @@ fn p4_save_hardware_profile(
     save_selected_profile(application.database(), profile)
 }
 
+fn resolve_setup_profile(
+    state: &DesktopState,
+    hardware: &HardwareReport,
+    requested: Option<HardwareProfile>,
+) -> Result<HardwareProfile, String> {
+    if let Some(profile) = requested {
+        return Ok(profile);
+    }
+    let selected = {
+        let application = state
+            .core
+            .lock()
+            .map_err(|_| "Core state is unavailable".to_owned())?;
+        load_selected_profile(application.database())?
+    };
+    selected
+        .or_else(|| recommend_hardware_profile(hardware).recommended_profile)
+        .ok_or_else(|| {
+            "Не удалось определить профиль оборудования. Выберите его вручную.".to_owned()
+        })
+}
+
+#[tauri::command]
+async fn p4_setup_plan(state: State<'_, DesktopState>) -> Result<SetupPlan, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    let hardware = tauri::async_runtime::spawn_blocking(detect_hardware)
+        .await
+        .map_err(|error| format!("hardware worker failed: {error}"))?;
+    let profile = resolve_setup_profile(&state, &hardware, None)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        build_setup_plan(&storage_root, &hardware, profile)
+    })
+    .await
+    .map_err(|error| format!("setup worker failed: {error}"))
+}
+
+#[tauri::command]
+async fn p4_setup_run_base(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    profile: Option<HardwareProfile>,
+    operation_id: String,
+) -> Result<SetupPlan, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    let hardware = tauri::async_runtime::spawn_blocking(detect_hardware)
+        .await
+        .map_err(|error| format!("hardware worker failed: {error}"))?;
+    let profile = resolve_setup_profile(&state, &hardware, profile)?;
+    let registry = Arc::clone(&state.setup_runs);
+    let cancel = registry.register(&operation_id)?;
+    let worker_operation = operation_id.clone();
+    let worker_root = storage_root.clone();
+    let progress_app = app.clone();
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        run_setup_plan(
+            &worker_root,
+            &hardware,
+            profile,
+            &worker_operation,
+            |progress: SetupProgress| {
+                let _ = progress_app.emit("uaw://setup-progress", &progress);
+            },
+        )
+    })
+    .await;
+    registry.release(&operation_id, &cancel);
+    let plan = joined.map_err(|error| error.to_string())??;
+    if plan
+        .items
+        .iter()
+        .any(|item| item.id == "comfyui" && item.installed)
+    {
+        let supervisor = Arc::clone(&state.engines);
+        tauri::async_runtime::spawn_blocking(move || {
+            supervisor.start_comfyui()?;
+            let started = std::time::Instant::now();
+            loop {
+                let status = supervisor.refresh_comfy_status();
+                match status.lifecycle {
+                    EngineLifecycle::Running => return Ok::<(), String>(()),
+                    EngineLifecycle::Error => return Err(status.detail),
+                    _ if started.elapsed() >= std::time::Duration::from_secs(90) => {
+                        return Err("ComfyUI не ответил за 90 секунд после установки.".to_owned())
+                    }
+                    _ => std::thread::sleep(std::time::Duration::from_millis(700)),
+                }
+            }
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("Проверка ComfyUI не прошла: {error}"))?;
+    }
+    Ok(plan)
+}
+
+#[tauri::command]
+async fn p4_setup_health(state: State<'_, DesktopState>) -> Result<Vec<SetupHealthCheck>, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || setup_health_checks(&storage_root))
+        .await
+        .map_err(|error| format!("setup health worker failed: {error}"))
+}
+
 #[tauri::command]
 fn p4_engines(state: State<'_, DesktopState>) -> Result<Vec<EngineStatus>, String> {
     let storage_root = state
@@ -1048,6 +1183,81 @@ async fn p5_component_install(
         let _ = tauri::async_runtime::spawn_blocking(move || supervisor.start_comfyui()).await;
     }
     Ok(result)
+}
+
+#[tauri::command]
+async fn p5_image_model_catalog(
+    state: State<'_, DesktopState>,
+) -> Result<ImageModelCatalogView, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    let hardware = tauri::async_runtime::spawn_blocking(detect_hardware)
+        .await
+        .map_err(|error| format!("hardware worker failed: {error}"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        catalog_view_for_storage(&storage_root, Some(&hardware))
+    })
+    .await
+    .map_err(|error| format!("image model catalog worker failed: {error}"))
+}
+
+#[tauri::command]
+async fn p5_image_model_download(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    model_id: String,
+    operation_id: String,
+) -> Result<ImageModelDownloadResult, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    let registry = Arc::clone(&state.image_downloads);
+    let cancel = registry.register(&operation_id)?;
+    let worker_cancel = Arc::clone(&cancel);
+    let progress_app = app.clone();
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        download_image_model(&storage_root, &model_id, &worker_cancel, |progress| {
+            let _ = progress_app.emit("uaw://image-model-progress", &progress);
+        })
+    })
+    .await;
+    registry.release(&operation_id, &cancel);
+    joined.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn p5_image_model_download_cancel(state: State<'_, DesktopState>, operation_id: String) -> bool {
+    state.image_downloads.cancel(&operation_id)
+}
+
+#[tauri::command]
+async fn p5_image_model_remove(
+    state: State<'_, DesktopState>,
+    model_id: String,
+) -> Result<(), String> {
+    let storage_root = desktop_storage_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || remove_image_model(&storage_root, &model_id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn p5_image_generate(
+    state: State<'_, DesktopState>,
+    request: ImageGenerationRequest,
+) -> Result<ComfyJobView, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    let hardware = tauri::async_runtime::spawn_blocking(detect_hardware)
+        .await
+        .map_err(|error| format!("hardware worker failed: {error}"))?;
+    let (label, workflow) = tauri::async_runtime::spawn_blocking(move || {
+        prepare_generation(&storage_root, Some(&hardware), &request)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let runtime = state.engines.refresh_comfy_status();
+    if runtime.installed && runtime.pid.is_none() {
+        let supervisor = Arc::clone(&state.engines);
+        let _ = tauri::async_runtime::spawn_blocking(move || supervisor.start_comfyui()).await;
+    }
+    state.comfy.enqueue_job(Some(&label), workflow)
 }
 
 #[tauri::command]
@@ -1326,6 +1536,8 @@ pub fn run() {
                 backups,
                 backup_transfers: Arc::new(BackupTransferRegistry::default()),
                 offline_packs: Arc::new(OfflinePackRegistry::default()),
+                image_downloads: Arc::new(OfflinePackRegistry::default()),
+                setup_runs: Arc::new(OfflinePackRegistry::default()),
                 catalog_check_lock,
             });
             recovery_agent.recover_in_background();
@@ -1426,6 +1638,9 @@ pub fn run() {
             p4_hardware,
             p4_hardware_setup,
             p4_save_hardware_profile,
+            p4_setup_plan,
+            p4_setup_run_base,
+            p4_setup_health,
             p4_engines,
             p4_engine_checks,
             p4_comfy_engine_status,
@@ -1449,6 +1664,11 @@ pub fn run() {
             p5_components_catalog,
             p5_component_states,
             p5_component_install,
+            p5_image_model_catalog,
+            p5_image_model_download,
+            p5_image_model_download_cancel,
+            p5_image_model_remove,
+            p5_image_generate,
             p5_catalog_status,
             p5_catalog_check,
             p5_system_load,
@@ -1466,6 +1686,7 @@ pub fn run() {
             offline_pack_preview,
             offline_pack_install,
             offline_pack_cancel,
+            p10_verify_distribution,
             p9_blender_convert,
             p9_freecad_step
         ]);

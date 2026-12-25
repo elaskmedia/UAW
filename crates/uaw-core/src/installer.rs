@@ -11,6 +11,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub const OLLAMA_DOWNLOAD_URL: &str = "https://ollama.com/download/OllamaSetup.exe";
@@ -154,8 +155,38 @@ pub(crate) fn download_file_resumable<F: FnMut(u64, Option<u64>)>(
     url: &str,
     target: &Path,
     expected_size: Option<u64>,
+    on_progress: F,
+) -> Result<u64, String> {
+    download_file_resumable_inner(url, target, expected_size, None, on_progress)
+}
+
+/// Вариант возобновляемой загрузки с явной отменой. Отмена сохраняет уже
+/// полученную часть и служебное состояние, поэтому следующая попытка
+/// продолжит файл с прежней позиции.
+pub(crate) fn download_file_resumable_cancellable<F: FnMut(u64, Option<u64>)>(
+    url: &str,
+    target: &Path,
+    expected_size: Option<u64>,
+    cancel: &AtomicBool,
+    on_progress: F,
+) -> Result<u64, String> {
+    download_file_resumable_inner(url, target, expected_size, Some(cancel), on_progress)
+}
+
+fn download_file_resumable_inner<F: FnMut(u64, Option<u64>)>(
+    url: &str,
+    target: &Path,
+    expected_size: Option<u64>,
+    cancel: Option<&AtomicBool>,
     mut on_progress: F,
 ) -> Result<u64, String> {
+    let check_cancel = || -> Result<(), String> {
+        if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+            Err("download cancelled".to_owned())
+        } else {
+            Ok(())
+        }
+    };
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("cannot create download directory: {error}"))?;
@@ -169,6 +200,7 @@ pub(crate) fn download_file_resumable<F: FnMut(u64, Option<u64>)>(
         .map_err(|error| format!("HTTP client error: {error}"))?;
 
     for attempt in 0..2 {
+        check_cancel()?;
         let existing_state = read_resume_state(target).filter(|state| state.url == url);
         let existing_len = fs::metadata(target).map(|value| value.len()).unwrap_or(0);
         if existing_len > 0 && existing_state.is_none() {
@@ -289,6 +321,7 @@ pub(crate) fn download_file_resumable<F: FnMut(u64, Option<u64>)>(
         let mut downloaded = offset;
         on_progress(downloaded, total);
         loop {
+            check_cancel()?;
             let read = match response.read(&mut buffer) {
                 Ok(read) => read,
                 Err(error) => {
@@ -379,6 +412,48 @@ pub(crate) fn download_file_with_retries<F: FnMut(u64, Option<u64>)>(
                 }
                 let shift = (attempt - 1).min(3);
                 std::thread::sleep(Duration::from_secs(1_u64 << shift));
+            }
+        }
+    }
+}
+
+/// Возобновляемая загрузка с повторами и отменой. Используется для крупных
+/// моделей, которые пользователь должен иметь возможность остановить без
+/// потери уже скачанной части.
+pub(crate) fn download_file_with_retries_cancellable<F: FnMut(u64, Option<u64>)>(
+    url: &str,
+    target: &Path,
+    expected_size: Option<u64>,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<u64, String> {
+    let mut attempt = 0_u32;
+    loop {
+        attempt += 1;
+        match download_file_resumable_cancellable(
+            url,
+            target,
+            expected_size,
+            cancel,
+            &mut on_progress,
+        ) {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => {
+                if cancel.load(Ordering::SeqCst) || error == "download cancelled" {
+                    return Err("download cancelled".to_owned());
+                }
+                if attempt >= DOWNLOAD_ATTEMPTS || !is_transient_download_error(&error) {
+                    return Err(error);
+                }
+                let shift = (attempt - 1).min(3);
+                let delay = Duration::from_secs(1_u64 << shift);
+                let started = std::time::Instant::now();
+                while started.elapsed() < delay {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err("download cancelled".to_owned());
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             }
         }
     }

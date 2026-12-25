@@ -117,6 +117,24 @@ pub fn canonicalize_json(value: &Value) -> Result<Vec<u8>, String> {
     Ok(output)
 }
 
+/// Проверяет отдельную подпись JSON-документа доверенным ключом издателя.
+/// Используется для подписанного манифеста полного офлайн-комплекта.
+pub fn verify_trusted_p256(
+    payload: &Value,
+    signature_hex: &str,
+    signing_key_id: &str,
+) -> Result<(), String> {
+    let canonical = canonicalize_json(payload)?;
+    let key = TRUSTED_KEYS
+        .iter()
+        .find(|key| key.id == signing_key_id)
+        .ok_or_else(|| "distribution-signature:unknown-key".to_owned())?;
+    let signature = decode_fixed_hex::<64>(signature_hex)
+        .ok_or_else(|| "distribution-signature:invalid".to_owned())?;
+    verify_signature(key, &canonical, &signature)
+        .map_err(|_| "distribution-signature:invalid".to_owned())
+}
+
 fn write_canonical_json(value: &Value, output: &mut Vec<u8>) -> Result<(), String> {
     match value {
         Value::Object(map) => {

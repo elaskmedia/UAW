@@ -521,6 +521,23 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .offline-pack-entry-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .offline-pack-entry-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
 .offline-pack-entry > .small { margin: 0; }
+
+/* Setup Center: one-click base profile and local image studio */
+.setup-plan-list { display: grid; gap: 7px; margin: 12px 0; }
+.setup-plan-list .offline-pack-row { margin: 0; }
+.setup-health { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
+.health-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 11px; }
+.health-chip.ok { color: var(--text); border-color: color-mix(in srgb, var(--accent-2) 35%, var(--border)); }
+.health-chip.warning { border-color: color-mix(in srgb, #f2a34a 45%, var(--border)); }
+.image-studio { margin-top: 14px; }
+.image-model-card { display: flex; flex-direction: column; min-height: 100%; }
+.image-model-card .card-actions { margin-top: auto; padding-top: 10px; }
+.image-compose { display: grid; gap: 11px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
+.image-compose textarea { min-height: 76px; resize: vertical; }
+.image-options { display: grid; grid-template-columns: minmax(130px, 1.3fr) repeat(3, minmax(86px, .7fr)); gap: 10px; }
+.image-job-list { display: grid; gap: 6px; }
+.image-job { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 9px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; font-size: 12px; }
+.image-job small { color: var(--muted); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .offline-pack-modal { width: min(610px, 100%); }
 .offline-pack-list { display: grid; gap: 7px; max-height: 310px; overflow: auto; padding-inline-end: 3px; }
 .offline-pack-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 11px; min-height: 58px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 13px; background: var(--bg-soft); cursor: pointer; transition: border-color .16s ease, background .16s ease; }

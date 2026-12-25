@@ -10,6 +10,10 @@ use crate::components::{
     activate_prepared_component, component_executables, component_states, recover_components,
     ComponentSpec,
 };
+use crate::image_models::{
+    find_model as find_image_model, install_verified_model_file, model_integrity,
+    model_path as image_model_path, stored_model_summary, ImageModelSpec,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -23,8 +27,10 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const MANIFEST_NAME: &str = "uawpack.json";
-const PACK_KIND: &str = "uaw-custom-offline-package";
-const FORMAT_VERSION: u32 = 1;
+const PACK_KIND: &str = "uaw-offline-package";
+const PACK_KIND_V1: &str = "uaw-custom-offline-package";
+const FORMAT_VERSION: u32 = 2;
+const FORMAT_VERSION_V1: u32 = 1;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_UNPACKED_BYTES: u64 = 32 * 1024 * 1024 * 1024;
@@ -42,7 +48,18 @@ struct OfflinePackManifest {
     app_version: String,
     components: Vec<OfflinePackManifestComponent>,
     #[serde(default)]
+    models: Vec<OfflinePackManifestModel>,
+    #[serde(default)]
     skipped: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfflinePackManifestModel {
+    id: String,
+    file_name: String,
+    size_bytes: u64,
+    sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,7 +117,16 @@ pub struct OfflinePackExportResult {
     pub size_bytes: u64,
     pub sha256: String,
     pub components: Vec<OfflinePackComponentSummary>,
+    pub models: Vec<OfflinePackModelSummary>,
     pub skipped_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OfflinePackModelSummary {
+    pub id: String,
+    pub name: String,
+    pub file_name: String,
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -122,7 +148,18 @@ pub struct OfflinePackPreview {
     pub created_at_unix_ms: u64,
     pub app_version: String,
     pub components: Vec<OfflinePackPreviewComponent>,
+    pub models: Vec<OfflinePackPreviewModel>,
     pub skipped_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OfflinePackPreviewModel {
+    pub id: String,
+    pub name: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub installed: bool,
+    pub integrity: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -139,7 +176,17 @@ pub struct OfflinePackInstalledComponent {
 #[derive(Debug, Clone, Serialize)]
 pub struct OfflinePackInstallResult {
     pub components: Vec<OfflinePackInstalledComponent>,
+    pub models: Vec<OfflinePackInstalledModel>,
     pub unpacked_size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OfflinePackInstalledModel {
+    pub id: String,
+    pub name: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub path: String,
 }
 
 #[derive(Debug, Clone)]
@@ -219,7 +266,7 @@ fn sha256_file(path: &Path, cancel: &AtomicBool) -> Result<String, String> {
     let mut file = File::open(path)
         .map_err(|error| format!("offline-pack-file-read: cannot open package: {error}"))?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; BUFFER_BYTES];
+    let mut buffer = vec![0u8; BUFFER_BYTES];
     loop {
         check_cancel(cancel)?;
         let read = file
@@ -643,9 +690,6 @@ pub fn export_offline_pack<F: FnMut(OfflinePackProgress)>(
     cancel: &AtomicBool,
     mut on_progress: F,
 ) -> Result<OfflinePackExportResult, String> {
-    if component_ids.is_empty() {
-        return Err("offline-pack-invalid: select at least one component".to_owned());
-    }
     check_cancel(cancel)?;
     let destination = normalize_destination(destination)?;
     if destination_is_inside_storage(storage_root, &destination)? {
@@ -748,11 +792,46 @@ pub fn export_offline_pack<F: FnMut(OfflinePackProgress)>(
         }
     }
 
+    let mut prepared_models = Vec::new();
+    for (id, file_name, size_bytes) in stored_model_summary(storage_root) {
+        check_cancel(cancel)?;
+        let spec = find_image_model(&id)?;
+        let path = image_model_path(storage_root, spec);
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            format!("offline-pack-component-untracked: cannot inspect model {id}: {error}")
+        })?;
+        if !metadata.is_file() || is_reparse_or_symlink(&metadata) || metadata.len() != size_bytes {
+            return Err(format!(
+                "offline-pack-invalid: image model changed before export: {id}"
+            ));
+        }
+        if file_name != spec.file_name {
+            return Err(format!(
+                "offline-pack-invalid: image model name changed: {id}"
+            ));
+        }
+        total_bytes = total_bytes
+            .checked_add(size_bytes)
+            .ok_or_else(|| "offline-pack-invalid: package size overflow".to_owned())?;
+        if total_bytes > MAX_UNPACKED_BYTES {
+            return Err("offline-pack-invalid: package exceeds the 32 GiB limit".to_owned());
+        }
+        prepared_models.push((spec, path, size_bytes));
+    }
+    if prepared.is_empty() && prepared_models.is_empty() {
+        return Err(
+            "offline-pack-invalid: select at least one component or install an image model"
+                .to_owned(),
+        );
+    }
+
     let (temporary, file) = create_temporary(&destination)?;
     let result = (|| -> Result<(OfflinePackExportResult, usize), String> {
         let mut writer = ZipWriter::new(file);
         let mut manifest_components = Vec::new();
+        let mut manifest_models = Vec::new();
         let mut summaries = Vec::new();
+        let mut model_summaries = Vec::new();
         let mut completed_bytes = 0u64;
         let mut buffer = vec![0u8; BUFFER_BYTES];
         for (spec, version, variant, mut entries, size_bytes) in prepared {
@@ -853,6 +932,75 @@ pub fn export_offline_pack<F: FnMut(OfflinePackProgress)>(
                 size_bytes,
             });
         }
+        for (spec, path, size_bytes) in prepared_models {
+            check_cancel(cancel)?;
+            let zip_name = format!("models/{}", spec.file_name);
+            let options = SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Stored)
+                .large_file(size_bytes >= u64::from(u32::MAX));
+            writer.start_file(&zip_name, options).map_err(|error| {
+                format!("offline-pack-destination-error: cannot add model: {error}")
+            })?;
+            let mut source = File::open(&path).map_err(|error| {
+                format!("offline-pack-component-changed: cannot read model: {error}")
+            })?;
+            let mut hasher = Sha256::new();
+            let mut written = 0u64;
+            loop {
+                check_cancel(cancel)?;
+                let read = source.read(&mut buffer).map_err(|error| {
+                    format!("offline-pack-component-changed: model read failed: {error}")
+                })?;
+                if read == 0 {
+                    break;
+                }
+                written = written
+                    .checked_add(read as u64)
+                    .ok_or_else(|| "offline-pack-invalid: model size overflow".to_owned())?;
+                if written > size_bytes {
+                    return Err(format!(
+                        "offline-pack-component-changed: model grew during export: {}",
+                        spec.file_name
+                    ));
+                }
+                hasher.update(&buffer[..read]);
+                writer.write_all(&buffer[..read]).map_err(|error| {
+                    format!("offline-pack-destination-error: model write failed: {error}")
+                })?;
+                completed_bytes = completed_bytes.saturating_add(read as u64);
+                emit_progress(
+                    &mut on_progress,
+                    operation_id,
+                    "packing",
+                    completed_bytes,
+                    total_bytes,
+                    Some(spec.id),
+                );
+            }
+            let digest: String = hasher
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            if written != size_bytes || !digest.eq_ignore_ascii_case(spec.sha256) {
+                return Err(format!(
+                    "offline-pack-component-changed: image model changed during export: {}",
+                    spec.id
+                ));
+            }
+            manifest_models.push(OfflinePackManifestModel {
+                id: spec.id.to_owned(),
+                file_name: spec.file_name.to_owned(),
+                size_bytes,
+                sha256: spec.sha256.to_owned(),
+            });
+            model_summaries.push(OfflinePackModelSummary {
+                id: spec.id.to_owned(),
+                name: spec.name.to_owned(),
+                file_name: spec.file_name.to_owned(),
+                size_bytes,
+            });
+        }
         check_cancel(cancel)?;
         emit_progress(
             &mut on_progress,
@@ -868,6 +1016,7 @@ pub fn export_offline_pack<F: FnMut(OfflinePackProgress)>(
             created_at_unix_ms: now_unix_ms(),
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             components: manifest_components,
+            models: manifest_models,
             skipped: all_skipped,
         };
         let bytes = serde_json::to_vec_pretty(&manifest)
@@ -909,6 +1058,7 @@ pub fn export_offline_pack<F: FnMut(OfflinePackProgress)>(
                 size_bytes,
                 sha256,
                 components: summaries,
+                models: model_summaries,
                 skipped_count: manifest.skipped.len(),
             },
             manifest.skipped.len(),
@@ -933,6 +1083,15 @@ fn zip_entry_relative(name: &str) -> Result<(String, &'static str), String> {
         (name, "file")
     };
     validate_relative_path(core)?;
+    if let Some(model_file) = core.strip_prefix("models/") {
+        validate_relative_path(model_file)?;
+        if model_file.contains('/') {
+            return Err(format!(
+                "offline-pack-invalid: image model must be a single file: {name}"
+            ));
+        }
+        return Ok((core.to_owned(), kind));
+    }
     let rest = core
         .strip_prefix("components/")
         .ok_or_else(|| format!("offline-pack-invalid: unexpected archive entry: {name}"))?;
@@ -981,14 +1140,16 @@ fn read_manifest(
     drop(file);
     let manifest: OfflinePackManifest = serde_json::from_slice(&bytes)
         .map_err(|error| format!("offline-pack-invalid: damaged package manifest: {error}"))?;
-    if manifest.format_version != FORMAT_VERSION {
+    let legacy = manifest.format_version == FORMAT_VERSION_V1 && manifest.kind == PACK_KIND_V1;
+    let current = manifest.format_version == FORMAT_VERSION && manifest.kind == PACK_KIND;
+    if !legacy && !current {
         return Err("offline-pack-unsupported: package format is not supported".to_owned());
     }
-    if manifest.kind != PACK_KIND {
+    if legacy && !manifest.models.is_empty() {
         return Err("offline-pack-invalid: file is not a UAW component package".to_owned());
     }
-    if manifest.components.is_empty() {
-        return Err("offline-pack-invalid: package contains no components".to_owned());
+    if manifest.components.is_empty() && manifest.models.is_empty() {
+        return Err("offline-pack-invalid: package contains no installable files".to_owned());
     }
     if manifest.app_version.is_empty()
         || manifest.app_version.len() > 128
@@ -1209,6 +1370,45 @@ fn validate_pack(path: &Path, catalog: &[ComponentSpec]) -> Result<ValidatedPack
             ));
         }
     }
+    let mut model_ids = HashSet::new();
+    for model in &manifest.models {
+        let spec = find_image_model(&model.id)
+            .map_err(|_| format!("offline-pack-invalid: unknown image model: {}", model.id))?;
+        if !model_ids.insert(model.id.clone()) {
+            return Err(format!(
+                "offline-pack-invalid: duplicate image model: {}",
+                model.id
+            ));
+        }
+        if model.file_name != spec.file_name
+            || model.size_bytes != spec.size_bytes
+            || !model.sha256.eq_ignore_ascii_case(spec.sha256)
+        {
+            return Err(format!(
+                "offline-pack-invalid: image model metadata does not match the catalog: {}",
+                model.id
+            ));
+        }
+        let relative = format!("models/{}", model.file_name);
+        let key = relative.to_lowercase();
+        if !expected_entries.insert(key.clone()) {
+            return Err("offline-pack-invalid: duplicate image model entry".to_owned());
+        }
+        let archive_entry = archive_by_key.get(&key).ok_or_else(|| {
+            format!("offline-pack-invalid: image model is missing from archive: {relative}")
+        })?;
+        if archive_entry.kind != "file" || archive_entry.size_bytes != model.size_bytes {
+            return Err(format!(
+                "offline-pack-invalid: manifest and archive disagree about {relative}"
+            ));
+        }
+        unpacked_size_bytes = unpacked_size_bytes
+            .checked_add(model.size_bytes)
+            .ok_or_else(|| "offline-pack-invalid: size overflow".to_owned())?;
+        if unpacked_size_bytes > MAX_UNPACKED_BYTES {
+            return Err("offline-pack-invalid: package exceeds the 32 GiB limit".to_owned());
+        }
+    }
     if archive_by_key.len() != expected_entries.len()
         || archive_by_key
             .keys()
@@ -1262,6 +1462,23 @@ pub fn preview_offline_pack(
             }
         })
         .collect();
+    let models = validated
+        .manifest
+        .models
+        .iter()
+        .map(|model| {
+            let spec = find_image_model(&model.id).expect("validated model id");
+            let integrity = model_integrity(storage_root, spec);
+            OfflinePackPreviewModel {
+                id: model.id.clone(),
+                name: spec.name.to_owned(),
+                file_name: model.file_name.clone(),
+                size_bytes: model.size_bytes,
+                installed: integrity == "ok",
+                integrity: integrity.to_owned(),
+            }
+        })
+        .collect();
     let size_bytes = fs::metadata(source)
         .map_err(|error| format!("offline-pack-invalid: cannot inspect package: {error}"))?
         .len();
@@ -1271,6 +1488,7 @@ pub fn preview_offline_pack(
         created_at_unix_ms: validated.manifest.created_at_unix_ms,
         app_version: validated.manifest.app_version,
         components,
+        models,
         skipped_count: validated.manifest.skipped.len(),
     })
 }
@@ -1423,6 +1641,83 @@ fn create_staging_directory(
     Err("offline-pack-destination-error: cannot allocate staging directory".to_owned())
 }
 
+fn extract_model_file<F: FnMut(OfflinePackProgress)>(
+    archive: &mut ZipArchive<File>,
+    model: &OfflinePackManifestModel,
+    target: &Path,
+    state: &mut ExtractionState<'_, F>,
+) -> Result<String, String> {
+    let key = format!("models/{}", model.file_name).to_lowercase();
+    let archive_entry = state
+        .zip_entries
+        .get(&key)
+        .ok_or_else(|| "offline-pack-invalid: image model disappeared from archive".to_owned())?;
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|error| {
+            format!("offline-pack-destination-error: cannot create model staging: {error}")
+        })?;
+    }
+    let mut source = archive
+        .by_index(archive_entry.index)
+        .map_err(|error| format!("offline-pack-invalid: cannot open image model: {error}"))?;
+    if source.size() != model.size_bytes {
+        return Err("offline-pack-invalid: image model size changed".to_owned());
+    }
+    let mut destination = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|error| {
+            format!("offline-pack-destination-error: cannot create image model: {error}")
+        })?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; BUFFER_BYTES];
+    let mut written = 0u64;
+    loop {
+        check_cancel(state.cancel)?;
+        let read = source
+            .read(&mut buffer)
+            .map_err(|error| format!("offline-pack-integrity: cannot read image model: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        written = written
+            .checked_add(read as u64)
+            .ok_or_else(|| "offline-pack-invalid: image model size overflow".to_owned())?;
+        if written > model.size_bytes {
+            return Err("offline-pack-integrity: image model exceeds its declared size".to_owned());
+        }
+        hasher.update(&buffer[..read]);
+        destination.write_all(&buffer[..read]).map_err(|error| {
+            format!("offline-pack-destination-error: cannot write image model: {error}")
+        })?;
+        state.completed_bytes = state.completed_bytes.saturating_add(read as u64);
+        emit_progress(
+            state.on_progress,
+            state.operation_id,
+            "extracting",
+            state.completed_bytes,
+            state.total_bytes,
+            Some(&model.id),
+        );
+    }
+    if written != model.size_bytes {
+        return Err("offline-pack-integrity: image model is truncated".to_owned());
+    }
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if !digest.eq_ignore_ascii_case(&model.sha256) {
+        return Err(format!(
+            "offline-pack-integrity: image model checksum mismatch: {}",
+            model.id
+        ));
+    }
+    Ok(digest)
+}
+
 /// Проверяет каждый файл пакета во временных каталогах и устанавливает
 /// компоненты с сохранением предыдущей версии для отката.
 pub fn install_offline_pack<F: FnMut(OfflinePackProgress)>(
@@ -1472,6 +1767,15 @@ pub fn install_offline_pack<F: FnMut(OfflinePackProgress)>(
             size_bytes,
         });
     }
+    let prepared_models: Vec<(&ImageModelSpec, OfflinePackManifestModel)> = validated
+        .manifest
+        .models
+        .iter()
+        .map(|model| {
+            let spec = find_image_model(&model.id).expect("validated image model id");
+            (spec, model.clone())
+        })
+        .collect();
 
     emit_progress(
         &mut on_progress,
@@ -1482,6 +1786,8 @@ pub fn install_offline_pack<F: FnMut(OfflinePackProgress)>(
         None,
     );
     let mut staging = Vec::new();
+    let model_staging_root = storage_root.join("downloads").join("models");
+    let mut model_staging = Vec::new();
     let extraction = (|| -> Result<(), String> {
         let mut extraction_state = ExtractionState {
             zip_entries: &zip_entries,
@@ -1496,11 +1802,31 @@ pub fn install_offline_pack<F: FnMut(OfflinePackProgress)>(
             staging.push((item.spec.id.clone(), path.clone(), name));
             extract_component(&mut archive, item, &path, &mut extraction_state)?;
         }
+        if !prepared_models.is_empty() {
+            fs::create_dir_all(&model_staging_root).map_err(|error| {
+                format!(
+                    "offline-pack-destination-error: cannot create model staging directory: {error}"
+                )
+            })?;
+        }
+        for (index, (spec, manifest)) in prepared_models.iter().enumerate() {
+            let target = model_staging_root.join(format!(
+                ".offline-{}-{}-{index}.part",
+                std::process::id(),
+                now_unix_ms()
+            ));
+            let digest =
+                extract_model_file(&mut archive, manifest, &target, &mut extraction_state)?;
+            model_staging.push((spec.id, target, digest));
+        }
         Ok(())
     })();
     if let Err(error) = extraction {
         for (_, path, _) in &staging {
             let _ = fs::remove_dir_all(path);
+        }
+        for (_, path, _) in &model_staging {
+            let _ = fs::remove_file(path);
         }
         return Err(error);
     }
@@ -1514,7 +1840,9 @@ pub fn install_offline_pack<F: FnMut(OfflinePackProgress)>(
         None,
     );
     let mut installed = Vec::new();
+    let mut installed_models = Vec::new();
     let mut activated = HashSet::new();
+    let mut activated_models = HashSet::new();
     let activation = (|| -> Result<(), String> {
         for (index, item) in prepared.iter().enumerate() {
             check_cancel(cancel)?;
@@ -1550,11 +1878,32 @@ pub fn install_offline_pack<F: FnMut(OfflinePackProgress)>(
                 executable: Some(executable.to_string_lossy().to_string()),
             });
         }
+        for (index, (spec, manifest)) in prepared_models.iter().enumerate() {
+            check_cancel(cancel)?;
+            let (_, path, digest) = &model_staging[index];
+            let installed_model =
+                install_verified_model_file(storage_root, &manifest.id, path, digest).map_err(
+                    |error| format!("offline-pack-activation: {}: {error}", manifest.id),
+                )?;
+            activated_models.insert(index);
+            installed_models.push(OfflinePackInstalledModel {
+                id: spec.id.to_owned(),
+                name: spec.name.to_owned(),
+                file_name: manifest.file_name.clone(),
+                size_bytes: manifest.size_bytes,
+                path: installed_model.path,
+            });
+        }
         Ok(())
     })();
     for (index, (_, path, _)) in staging.iter().enumerate() {
         if !activated.contains(&index) {
             let _ = fs::remove_dir_all(path);
+        }
+    }
+    for (index, (_, path, _)) in model_staging.iter().enumerate() {
+        if !activated_models.contains(&index) {
+            let _ = fs::remove_file(path);
         }
     }
     activation?;
@@ -1568,6 +1917,7 @@ pub fn install_offline_pack<F: FnMut(OfflinePackProgress)>(
     );
     Ok(OfflinePackInstallResult {
         components: installed,
+        models: installed_models,
         unpacked_size_bytes: validated.unpacked_size_bytes,
     })
 }
@@ -1676,6 +2026,42 @@ mod tests {
             |_| {},
         )
         .expect("export package")
+    }
+
+    #[test]
+    fn image_model_archive_entries_are_flat_and_catalog_scoped() {
+        assert_eq!(
+            zip_entry_relative("models/example.safetensors").unwrap(),
+            ("models/example.safetensors".to_owned(), "file")
+        );
+        assert!(zip_entry_relative("models/nested/example.safetensors").is_err());
+        assert!(zip_entry_relative("models/../escape.safetensors").is_err());
+    }
+
+    #[test]
+    fn offline_pack_rejects_an_unknown_image_model() {
+        let source_root = tempfile::tempdir().expect("source root");
+        let target_root = tempfile::tempdir().expect("target root");
+        let output = tempfile::tempdir().expect("output directory");
+        install_fixture(
+            source_root.path(),
+            "ffmpeg",
+            "9.0.2",
+            "default",
+            &[("bin/ffmpeg.exe", b"offline executable")],
+        );
+        let exported = export_fixture(source_root.path(), &output.path().join("components"));
+        let changed = output.path().join("changed.uawpack");
+        rewrite_manifest(Path::new(&exported.path), &changed, |manifest| {
+            manifest["models"] = serde_json::json!([{
+                "id": "unknown-model",
+                "file_name": "unknown.safetensors",
+                "size_bytes": 1,
+                "sha256": "a".repeat(64)
+            }]);
+        });
+        let error = preview_offline_pack(target_root.path(), &changed).unwrap_err();
+        assert!(error.contains("unknown image model"));
     }
 
     #[test]

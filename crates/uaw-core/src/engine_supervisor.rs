@@ -7,8 +7,8 @@
 use crate::comfy::ComfyService;
 use crate::hardware::{find_in_path, find_managed_engine};
 use crate::process::{
-    mark_low_integrity_dir, run_bounded, sandboxed_environment, ManagedProcess, ProcessSpec,
-    SandboxPolicy,
+    external_path, mark_low_integrity_dir, run_bounded, sandboxed_environment, ManagedProcess,
+    ProcessSpec, SandboxPolicy,
 };
 use crate::security::StorageRoot;
 use reqwest::blocking::Client;
@@ -166,30 +166,36 @@ impl EngineSupervisor {
         let port = choose_loopback_port()?;
         let endpoint = format!("http://127.0.0.1:{port}");
         let environment = self.comfy_environment();
-        let temp_base = self.comfy_data.to_string_lossy().into_owned();
-        let output_dir = self
-            .comfy_data
-            .join("output")
+        let temp_base = external_path(&self.comfy_data)
             .to_string_lossy()
             .into_owned();
-        let input_dir = self.comfy_data.join("input").to_string_lossy().into_owned();
-        let user_dir = self.comfy_data.join("user").to_string_lossy().into_owned();
-        let previews_dir = self
-            .comfy_data
-            .join("previews")
+        let output_dir = external_path(&self.comfy_data.join("output"))
+            .to_string_lossy()
+            .into_owned();
+        let input_dir = external_path(&self.comfy_data.join("input"))
+            .to_string_lossy()
+            .into_owned();
+        let user_dir = external_path(&self.comfy_data.join("user"))
+            .to_string_lossy()
+            .into_owned();
+        let previews_dir = external_path(&self.comfy_data.join("previews"))
             .to_string_lossy()
             .into_owned();
         let spec = ProcessSpec {
-            program: install.python.clone(),
+            program: external_path(&install.python),
             args: vec![
                 "-s".to_owned(),
-                install.main_script.to_string_lossy().into_owned(),
+                external_path(&install.main_script)
+                    .to_string_lossy()
+                    .into_owned(),
                 "--windows-standalone-build".to_owned(),
                 "--listen".to_owned(),
                 "127.0.0.1".to_owned(),
                 "--port".to_owned(),
                 port.to_string(),
                 "--disable-auto-launch".to_owned(),
+                "--base-directory".to_owned(),
+                temp_base.clone(),
                 "--temp-directory".to_owned(),
                 temp_base,
                 "--output-directory".to_owned(),
@@ -201,7 +207,7 @@ impl EngineSupervisor {
                 "--previews-directory".to_owned(),
                 previews_dir,
             ],
-            cwd: install.portable_root.clone(),
+            cwd: external_path(&install.portable_root),
             env: environment,
             sandbox: SandboxPolicy::Restricted,
         };
@@ -476,7 +482,14 @@ impl EngineSupervisor {
     }
 
     fn prepare_comfy_directories(&self) -> Result<(), String> {
-        for name in ["output", "input", "user", "previews", "temp"] {
+        for name in [
+            "output",
+            "input",
+            "user",
+            "previews",
+            "temp",
+            "models/checkpoints",
+        ] {
             let directory = self.comfy_data.join(name);
             fs::create_dir_all(&directory)
                 .map_err(|error| format!("Не удалось создать каталог {name}: {error}"))?;
@@ -506,12 +519,9 @@ impl EngineSupervisor {
             };
         };
         let spec = ProcessSpec {
-            program: executable.clone(),
+            program: external_path(&executable),
             args: args.iter().map(|value| (*value).to_owned()).collect(),
-            cwd: executable
-                .parent()
-                .unwrap_or_else(|| self.root.canonical())
-                .to_path_buf(),
+            cwd: external_path(executable.parent().unwrap_or_else(|| self.root.canonical())),
             env: sandboxed_environment(&self.sandbox_temp),
             sandbox: SandboxPolicy::Restricted,
         };
