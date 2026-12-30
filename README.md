@@ -85,11 +85,14 @@ npm --prefix apps/desktop run build
 
 ```powershell
 npm --prefix apps/desktop run build
+node scripts/ui-g-browser-check.mjs
 python -m unittest discover -s apps/orchestrator/tests -v
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+Браузерная проверка UI-G использует установленный Microsoft Edge или Chromium и не требует загрузки npm-пакетов. При необходимости путь к браузеру задаётся переменной `UAW_BROWSER_PATH`. Скрипт проверяет 1366×768, 1418×897, 700×800 и 640×480, тёмную и светлую темы, высокий контраст, отключение размытия, спокойное движение, десять языков, арабский и урду RTL, фокус, Escape, выбор модели, очередь и отсутствие ошибок консоли.
 
 ## Ограничения версии 0.1.0
 

@@ -17,6 +17,7 @@ import { LANGUAGES, useI18n } from "./i18n";
 import { Select } from "./Select";
 import { ResponseStyleControl } from "./ResponseStyleControl";
 import { playNotificationSound, type NotificationTone } from "./notifications";
+import { useDialogFocus } from "./useDialogFocus";
 import uawLogo from "./assets/uaw-logo.png";
 
 type Mode = "local" | "cloud";
@@ -454,8 +455,12 @@ function App() {
   const [advanced, setAdvanced] = useState(() => localStorage.getItem("uaw-advanced") === "1");
   const [notificationsEnabled, setNotificationsEnabled] = useState(() => localStorage.getItem("uaw-notify-enabled") !== "0");
   const [notificationSound, setNotificationSound] = useState(() => localStorage.getItem("uaw-notify-sound") !== "0");
+  const [highContrast, setHighContrast] = useState(() => localStorage.getItem("uaw-high-contrast") === "1");
+  const [reduceTransparency, setReduceTransparency] = useState(() => localStorage.getItem("uaw-reduce-transparency") === "1");
+  const [calmMotion, setCalmMotion] = useState(() => localStorage.getItem("uaw-calm-motion") === "1");
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [overlay, setOverlay] = useState<"support" | "about" | "help" | null>(null);
+  const [queueOpen, setQueueOpen] = useState(false);
   const [wizardBusy, setWizardBusy] = useState<string | null>(null);
   const [wizardNote, setWizardNote] = useState<string | null>(null);
   const [ollamaMissing, setOllamaMissing] = useState(false);
@@ -493,10 +498,20 @@ function App() {
   const tasksRef = useRef<AgentTask[]>([]);
   const toastIdRef = useRef(0);
   const tRef = useRef(t);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const backupDialogRef = useRef<HTMLDivElement>(null);
+  const offlinePackDialogRef = useRef<HTMLDivElement>(null);
+  const queueAnchorRef = useRef<HTMLDivElement>(null);
+  const queueTriggerRef = useRef<HTMLButtonElement>(null);
 
   const active = useMemo(() => conversations.find((item) => item.id === selectedId) ?? null, [conversations, selectedId]);
   const modeProviders = useMemo(() => providers.filter((item) => item.enabled && item.mode === newMode), [providers, newMode]);
   const hasEnabledProvider = useMemo(() => providers.some((item) => item.enabled), [providers]);
+  const closeOverlay = useCallback(() => setOverlay(null), []);
+
+  useDialogFocus(overlay === "support" || overlay === "about", closeOverlay, overlayRef);
+  useDialogFocus(backupDialog !== null, closeBackupDialog, backupDialogRef);
+  useDialogFocus(offlinePackDialog !== null, closeOfflinePackDialog, offlinePackDialogRef);
 
   useEffect(() => {
     tRef.current = t;
@@ -506,6 +521,35 @@ function App() {
     localStorage.setItem("uaw-notify-enabled", notificationsEnabled ? "1" : "0");
     localStorage.setItem("uaw-notify-sound", notificationSound ? "1" : "0");
   }, [notificationsEnabled, notificationSound]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.contrast = highContrast ? "high" : "normal";
+    root.dataset.transparency = reduceTransparency ? "off" : "on";
+    root.dataset.motion = calmMotion ? "reduced" : "full";
+    localStorage.setItem("uaw-high-contrast", highContrast ? "1" : "0");
+    localStorage.setItem("uaw-reduce-transparency", reduceTransparency ? "1" : "0");
+    localStorage.setItem("uaw-calm-motion", calmMotion ? "1" : "0");
+  }, [highContrast, reduceTransparency, calmMotion]);
+
+  useEffect(() => {
+    if (!queueOpen) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (!queueAnchorRef.current?.contains(event.target as Node)) setQueueOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setQueueOpen(false);
+      queueTriggerRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [queueOpen]);
 
   const notify = useCallback((tone: NotificationTone, title: string, message?: string) => {
     if (localStorage.getItem("uaw-notify-enabled") === "0") return;
@@ -568,8 +612,23 @@ function App() {
         void invoke<ComfyCapability>("p5_comfy_capability").then(setComfyCapability).catch(() => undefined);
       }).catch(() => undefined);
     };
-    const timer = window.setInterval(refresh, 3000);
-    return () => window.clearInterval(timer);
+    let timer: number | undefined;
+    const tick = () => {
+      if (!document.hidden) refresh();
+      timer = window.setTimeout(tick, 3000);
+    };
+    const onVisibility = () => {
+      if (document.hidden) return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      refresh();
+      timer = window.setTimeout(tick, 3000);
+    };
+    timer = window.setTimeout(tick, 3000);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [applyTasks]);
 
   useEffect(() => {
@@ -2263,6 +2322,10 @@ function App() {
     }
   }
 
+  const activeTaskCount = tasks.filter((task) => ["planning", "planned", "running", "awaiting_confirmation"].includes(task.status)).length;
+  const activeJobCount = comfyJobs.filter((job) => ["queued", "submitted", "running"].includes(job.status)).length;
+  const queueCount = activeTaskCount + activeJobCount;
+
   return (
     <>
     <SplashScreen phase={splashPhase} />
@@ -2336,8 +2399,64 @@ function App() {
           <div><span className="topbar-label">{t("top.workspace")}</span><h1>{view === "chat" ? (!hasEnabledProvider ? t("view.connectAI") : active?.title ?? t("view.newDialog")) : view === "providers" ? t("view.providers") : view === "tools" ? t("view.tools") : view === "documents" ? t("view.documents") : view === "setup" ? t("view.setup") : view === "monitor" ? t("view.monitor") : t("view.settings")}</h1></div>
           <div className="top-actions">
             {active ? <span className={`badge ${active.mode}`}>{active.mode === "local" ? "LOCAL ONLY" : "CLOUD"}</span> : null}
-            <button className="ghost help-toggle" onClick={() => setOverlay("help")}><Icon name="help" size={16} />{t("nav.help")}</button>
-            <button className="ghost theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}><Icon name={theme === "dark" ? "sun" : "moon"} size={16} />{theme === "dark" ? t("theme.toLight") : t("theme.toDark")}</button>
+            {advanced ? (
+              <div className="queue-anchor" ref={queueAnchorRef}>
+                <button
+                  ref={queueTriggerRef}
+                  type="button"
+                  className={`ghost queue-trigger ${queueOpen ? "active" : ""}`.trim()}
+                  aria-haspopup="dialog"
+                  aria-expanded={queueOpen}
+                  aria-controls={queueOpen ? "queue-popover" : undefined}
+                  onClick={() => setQueueOpen((open) => !open)}
+                >
+                  <Icon name="tools" size={16} />
+                  <span className="action-label">{t("queue.button")}</span>
+                  {queueCount > 0 ? <b className="queue-count" aria-label={t("queue.active", { count: queueCount })}>{queueCount}</b> : null}
+                </button>
+                {queueOpen ? (
+                  <div id="queue-popover" className="queue-popover origin-popover" role="dialog" aria-label={t("queue.title")}>
+                    <div className="queue-popover-heading">
+                      <div><strong>{t("queue.title")}</strong><p>{t("queue.subtitle")}</p></div>
+                      <button type="button" className="icon-button" aria-label={t("common.close")} onClick={() => { setQueueOpen(false); queueTriggerRef.current?.focus(); }}>×</button>
+                    </div>
+                    {tasks.length === 0 && comfyJobs.length === 0 ? <p className="queue-empty">{t("queue.empty")}</p> : (
+                      <div className="queue-sections">
+                        {tasks.length > 0 ? (
+                          <section>
+                            <h3>{t("queue.tasks")}</h3>
+                            <div className="queue-items">
+                              {tasks.slice(0, 4).map((task) => (
+                                <article className="queue-item" key={`task-${task.id}`}>
+                                  <div><span className="task-id">#{task.id}</span><span className={`task-status ${task.status}`}>{taskStatusLabel(task.status)}</span></div>
+                                  <p>{task.goal}</p>
+                                </article>
+                              ))}
+                            </div>
+                          </section>
+                        ) : null}
+                        {comfyJobs.length > 0 ? (
+                          <section>
+                            <h3>{t("queue.generations")}</h3>
+                            <div className="queue-items">
+                              {comfyJobs.slice(0, 4).map((job) => (
+                                <article className="queue-item" key={`job-${job.id}`}>
+                                  <div><span className="task-id">#{job.id}</span><span className={`task-status ${job.status}`}>{comfyJobStatusLabel(job.status)}</span></div>
+                                  <p>{job.label}</p>
+                                </article>
+                              ))}
+                            </div>
+                          </section>
+                        ) : null}
+                        {advanced ? <button type="button" className="secondary queue-open-tools" onClick={() => { setQueueOpen(false); setView("tools"); }}>{t("queue.open")}</button> : null}
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            <button className="ghost help-toggle" aria-label={t("nav.help")} title={t("nav.help")} onClick={() => setOverlay("help")}><Icon name="help" size={16} /><span className="action-label">{t("nav.help")}</span></button>
+            <button className="ghost theme-toggle" aria-label={theme === "dark" ? t("theme.toLight") : t("theme.toDark")} title={theme === "dark" ? t("theme.toLight") : t("theme.toDark")} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}><Icon name={theme === "dark" ? "sun" : "moon"} size={16} /><span className="action-label">{theme === "dark" ? t("theme.toLight") : t("theme.toDark")}</span></button>
           </div>
         </header>
 
@@ -2408,32 +2527,7 @@ function App() {
         ) : null}
 
         {view === "chat" && hasEnabledProvider ? (
-          <>
-            <div className="chat-toolbar">
-              <div className="segmented">
-                <button className={newMode === "local" ? "active" : ""} onClick={() => switchMode("local")}>Local</button>
-                <button className={newMode === "cloud" ? "active" : ""} onClick={() => switchMode("cloud")}>Cloud</button>
-              </div>
-              <Select
-                value={providerId === null ? "" : String(providerId)}
-                options={[
-                  { value: "", label: t("chat.autoProvider") },
-                  ...modeProviders.map((item) => ({ value: String(item.id), label: `${item.name} · ${item.default_model}` })),
-                ]}
-                onChange={(value) => setProviderId(Number(value) || null)}
-                ariaLabel={t("chat.provider")}
-                className="provider-select"
-              />
-              {active ? <span className="model-chip">{t("chat.model")} <strong>{active.model}</strong></span> : null}
-              <ResponseStyleControl
-                value={active ? editTemperature : globalGeneration.temperature}
-                advanced={advanced}
-                disabled={busyAction === "response-style"}
-                onChange={persistResponseStyle}
-                onOpenHelp={() => setOverlay("help")}
-              />
-            </div>
-
+          <div className="chat-surface content-surface">
             <div className="messages" aria-live="polite">
               {messages.length === 0 && !streaming ? <div className="empty-state"><div className="logo-empty"><img src={uawLogo} alt="UAW" /></div><h2>{t("chat.startTitle")}</h2><p>{t("chat.startText")}</p></div> : null}
               {messages.map((message) => (
@@ -2461,14 +2555,48 @@ function App() {
 
             <div className="composer-wrap">
               {attachments.length > 0 ? <div className="attachments">{attachments.map((file, index) => <span key={`${file.name}-${index}`}>{file.name}<button onClick={() => setAttachments((items) => items.filter((_, i) => i !== index))}>×</button></span>)}</div> : null}
-              <div className="composer">
-                <label className="attach-button" title={t("chat.attachTitle")}>＋<input type="file" multiple accept=".txt,.md,.markdown,.csv,.json,.jsonl,.xml,.yaml,.yml,.log,.html,.css,.js,.jsx,.ts,.tsx,.py,.rs,.toml,.ini,.sql" onChange={(event) => void attachFiles(event.target.files)} /></label>
-                <textarea value={input} onChange={(event) => setInput(event.target.value)} placeholder={active ? t("chat.messageFor", { model: active.model }) : t("chat.noConversation")} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} />
-                {streaming ? <button className="danger" onClick={() => void cancelGeneration()}>{t("chat.stop")}</button> : <button className="primary" onClick={() => void sendMessage()} disabled={!input.trim() && attachments.length === 0}>{t("chat.send")}</button>}
+              <div className={`composer-pill ${input.trim() || attachments.length > 0 ? "expanded" : ""}`.trim()}>
+                <textarea
+                  className="composer-input"
+                  aria-label={active ? t("chat.messageFor", { model: active.model }) : t("chat.noConversation")}
+                  value={input}
+                  onChange={(event) => setInput(event.target.value)}
+                  placeholder={active ? t("chat.messageFor", { model: active.model }) : t("chat.noConversation")}
+                  onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }}
+                />
+                <div className="composer-controls" role="group" aria-label={t("chat.composerControls")}>
+                  <label className="attach-button" title={t("chat.attachTitle")}>
+                    <span aria-hidden="true">＋</span><span className="visually-hidden">{t("chat.attachTitle")}</span>
+                    <input type="file" multiple accept=".txt,.md,.markdown,.csv,.json,.jsonl,.xml,.yaml,.yml,.log,.html,.css,.js,.jsx,.ts,.tsx,.py,.rs,.toml,.ini,.sql" onChange={(event) => void attachFiles(event.target.files)} />
+                  </label>
+                  <div className="segmented composer-mode" role="group" aria-label={t("chat.mode")}>
+                    <button type="button" className={newMode === "local" ? "active" : ""} aria-pressed={newMode === "local"} onClick={() => switchMode("local")}>Local</button>
+                    <button type="button" className={newMode === "cloud" ? "active" : ""} aria-pressed={newMode === "cloud"} onClick={() => switchMode("cloud")}>Cloud</button>
+                  </div>
+                  <Select
+                    value={providerId === null ? "" : String(providerId)}
+                    options={[
+                      { value: "", label: t("chat.autoProvider") },
+                      ...modeProviders.map((item) => ({ value: String(item.id), label: `${item.name} · ${item.default_model}` })),
+                    ]}
+                    onChange={(value) => setProviderId(Number(value) || null)}
+                    ariaLabel={t("chat.provider")}
+                    className="provider-select composer-model"
+                  />
+                  <ResponseStyleControl
+                    value={active ? editTemperature : globalGeneration.temperature}
+                    advanced={advanced}
+                    disabled={busyAction === "response-style"}
+                    onChange={persistResponseStyle}
+                    onOpenHelp={() => setOverlay("help")}
+                  />
+                  <span className="composer-controls-spacer" />
+                  {streaming ? <button type="button" className="danger composer-submit" onClick={() => void cancelGeneration()}>{t("chat.stop")}</button> : <button type="button" className="primary composer-submit" onClick={() => void sendMessage()} disabled={!input.trim() && attachments.length === 0}>{t("chat.send")}</button>}
+                </div>
               </div>
               <small className="composer-hint">{t("chat.composerHint")}</small>
             </div>
-          </>
+          </div>
         ) : null}
 
         {view === "providers" ? (
@@ -2523,6 +2651,28 @@ function App() {
               <div className="language-row">
                 <div><h2>{t("language.settingsTitle")}</h2><p>{t("language.settingsText")}</p></div>
                 <div className="language-control"><Icon name="language" size={17} /><Select ariaLabel={t("language.label")} value={locale} options={LANGUAGES.map((item) => ({ value: item.code, label: item.nativeName }))} onChange={(value) => setLocale(value as typeof locale)} /></div>
+              </div>
+            </div>
+            <div className="panel narrow appearance-panel">
+              <div className="section-heading">
+                <div><h2>{t("settings.appearanceTitle")}</h2><p>{t("settings.appearanceText")}</p></div>
+              </div>
+              <div className="appearance-options">
+                <label className="switch-row setting-switch">
+                  <input type="checkbox" checked={highContrast} onChange={(event) => setHighContrast(event.target.checked)} />
+                  <span className="slider-track" aria-hidden="true"><span className="slider-thumb" /></span>
+                  <span><strong>{t("settings.highContrast")}</strong><small>{t("settings.highContrastHint")}</small></span>
+                </label>
+                <label className="switch-row setting-switch">
+                  <input type="checkbox" checked={reduceTransparency} onChange={(event) => setReduceTransparency(event.target.checked)} />
+                  <span className="slider-track" aria-hidden="true"><span className="slider-thumb" /></span>
+                  <span><strong>{t("settings.reduceTransparency")}</strong><small>{t("settings.reduceTransparencyHint")}</small></span>
+                </label>
+                <label className="switch-row setting-switch">
+                  <input type="checkbox" checked={calmMotion} onChange={(event) => setCalmMotion(event.target.checked)} />
+                  <span className="slider-track" aria-hidden="true"><span className="slider-thumb" /></span>
+                  <span><strong>{t("settings.calmMotion")}</strong><small>{t("settings.calmMotionHint")}</small></span>
+                </label>
               </div>
             </div>
             <div className="panel narrow permissions-panel">
@@ -3143,8 +3293,8 @@ function App() {
         const progress = backupPercent(backupProgress);
         const isExport = backupDialog.kind === "export";
         return (
-          <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="backup-transfer-title" onClick={closeBackupDialog}>
-            <div className="modal backup-transfer-modal" onClick={(event) => event.stopPropagation()}>
+          <div className="modal-backdrop glass-scrim" role="presentation" onClick={closeBackupDialog}>
+            <div ref={backupDialogRef} className="modal backup-transfer-modal" role="dialog" aria-modal="true" aria-labelledby="backup-transfer-title" tabIndex={-1} onClick={(event) => event.stopPropagation()}>
               <button className="icon-button modal-close" aria-label={t("common.close")} disabled={transferring} onClick={closeBackupDialog}>×</button>
               <div className="backup-transfer-heading">
                 <span className="backup-transfer-icon" aria-hidden="true"><Icon name={isExport ? (backupDialog.kind === "export" && backupDialog.protect ? "lock" : "export") : backupDialog.kind === "import" && backupDialog.preview.encrypted ? "lock" : "import"} size={21} /></span>
@@ -3231,8 +3381,8 @@ function App() {
           ? offlinePackDialog.selected.length
           : offlinePackDialog.preview.components.length + (offlinePackDialog.preview.models?.length ?? 0);
         return (
-          <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="offline-pack-title" onClick={closeOfflinePackDialog}>
-            <div className="modal backup-transfer-modal offline-pack-modal" onClick={(event) => event.stopPropagation()}>
+          <div className="modal-backdrop glass-scrim" role="presentation" onClick={closeOfflinePackDialog}>
+            <div ref={offlinePackDialogRef} className="modal backup-transfer-modal offline-pack-modal" role="dialog" aria-modal="true" aria-labelledby="offline-pack-title" tabIndex={-1} onClick={(event) => event.stopPropagation()}>
               <button className="icon-button modal-close" aria-label={t("common.close")} disabled={transferring} onClick={closeOfflinePackDialog}>×</button>
               <div className="backup-transfer-heading">
                 <span className="backup-transfer-icon" aria-hidden="true"><Icon name={isExport ? "export" : "import"} size={21} /></span>
@@ -3360,10 +3510,10 @@ function App() {
       {overlay === "help" ? <HelpGuide onClose={() => setOverlay(null)} /> : null}
 
       {overlay === "support" ? (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setOverlay(null)}>
-          <div className="modal" onClick={(event) => event.stopPropagation()}>
-            <button className="icon-button modal-close" aria-label={t("common.close")} onClick={() => setOverlay(null)}>×</button>
-            <h2>{t("support.title")}</h2>
+        <div className="modal-backdrop glass-scrim" role="presentation" onClick={closeOverlay}>
+          <div ref={overlayRef} className="modal" role="dialog" aria-modal="true" aria-labelledby="support-title" tabIndex={-1} onClick={(event) => event.stopPropagation()}>
+            <button className="icon-button modal-close" aria-label={t("common.close")} onClick={closeOverlay}>×</button>
+            <h2 id="support-title">{t("support.title")}</h2>
             <p>{t("support.intro")}</p>
             <div className="support-grid">
               {SUPPORT.methods.map((method) => (
@@ -3385,10 +3535,10 @@ function App() {
       ) : null}
 
       {overlay === "about" ? (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setOverlay(null)}>
-          <div className="modal" onClick={(event) => event.stopPropagation()}>
-            <button className="icon-button modal-close" aria-label={t("common.close")} onClick={() => setOverlay(null)}>×</button>
-            <div className="about-head"><div className="about-logo"><img src={uawLogo} alt="UAW" /></div><div><h2>{APP_INFO.name}</h2><p className="muted">{APP_INFO.fullName} · {t("about.version", { version: APP_INFO.version })}</p></div></div>
+        <div className="modal-backdrop glass-scrim" role="presentation" onClick={closeOverlay}>
+          <div ref={overlayRef} className="modal" role="dialog" aria-modal="true" aria-labelledby="about-title" tabIndex={-1} onClick={(event) => event.stopPropagation()}>
+            <button className="icon-button modal-close" aria-label={t("common.close")} onClick={closeOverlay}>×</button>
+            <div className="about-head"><div className="about-logo"><img src={uawLogo} alt="UAW" /></div><div><h2 id="about-title">{APP_INFO.name}</h2><p className="muted">{APP_INFO.fullName} · {t("about.version", { version: APP_INFO.version })}</p></div></div>
             <p>{t("about.description")}</p>
             <div className="about-box"><strong>{t("about.cost")}</strong><p>{t("about.pricing")}</p></div>
             <div className="about-box"><strong>{t("about.contacts")}</strong><div className="contact-list">{APP_INFO.contacts.map((contact) => <span key={contact.label}>{contact.label === "Автор" ? t("about.author") : contact.label}: {contact.href ? <a href={contact.href}>{contact.value}</a> : contact.value}</span>)}</div></div>

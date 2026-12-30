@@ -131,13 +131,13 @@ export function ResponseStyleControl({
         <strong>{styleLabel}</strong>
       </button>
       {open ? (
-        <div id={popoverId} className="response-style-popover" role="dialog" aria-label={t("chat.styleTitle")}>
+        <div id={popoverId} className="response-style-popover origin-popover" role="dialog" aria-label={t("chat.styleTitle")}>
           <div className="response-style-heading">
             <div>
               <strong>{t("chat.styleTitle")}</strong>
               <p>{t("chat.styleIntro")}</p>
             </div>
-            <button type="button" className="icon-button" aria-label={t("common.close")} onClick={() => setOpen(false)}>×</button>
+            <button type="button" className="icon-button" aria-label={t("common.close")} onClick={() => { setOpen(false); triggerRef.current?.focus(); }}>×</button>
           </div>
 
           <div className="response-style-presets" role="group" aria-label={t("chat.style")}>

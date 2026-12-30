@@ -248,9 +248,23 @@ export function SystemMonitor() {
         if (!cancelled) setError(String(reason));
       }
     };
-    void collect();
-    timer = window.setInterval(() => void collect(), POLL_INTERVAL_MS);
-    return () => { cancelled = true; if (timer !== undefined) window.clearInterval(timer); };
+    const tick = async () => {
+      if (cancelled) return;
+      if (!document.hidden) await collect();
+      if (!cancelled) timer = window.setTimeout(() => void tick(), POLL_INTERVAL_MS);
+    };
+    const onVisibility = () => {
+      if (cancelled || document.hidden) return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      void tick();
+    };
+    void tick();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
 
   useEffect(() => {

@@ -1,5 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 import { useI18n } from "./i18n";
+import { useDialogFocus } from "./useDialogFocus";
 
 const HELP_STEPS = [
   { title: "help.connectTitle", text: "help.connectText" },
@@ -10,23 +11,10 @@ const HELP_STEPS = [
 export function HelpGuide({ onClose }: { onClose: () => void }) {
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDivElement>(null);
-  const onCloseRef = useRef(onClose);
-
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-
-  useEffect(() => {
-    dialogRef.current?.focus();
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCloseRef.current();
-    };
-    document.addEventListener("keydown", closeOnEscape);
-    return () => document.removeEventListener("keydown", closeOnEscape);
-  }, []);
+  useDialogFocus(true, onClose, dialogRef);
 
   return (
-    <div className="modal-backdrop" role="presentation" onClick={onClose}>
+    <div className="modal-backdrop glass-scrim" role="presentation" onClick={onClose}>
       <div
         ref={dialogRef}
         className="modal help-modal"

@@ -31,8 +31,11 @@ export function Select({
   const triggerId = id ?? `select-${generatedId}`;
   const listId = `${triggerId}-listbox`;
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [placement, setPlacement] = useState<"top" | "bottom">("bottom");
   const selectedIndex = options.findIndex((option) => option.value === value);
   const selected = selectedIndex >= 0 ? options[selectedIndex] : null;
 
@@ -44,6 +47,18 @@ export function Select({
     document.addEventListener("pointerdown", closeOutside);
     return () => document.removeEventListener("pointerdown", closeOutside);
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    menuRef.current?.children[activeIndex]?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, open]);
+
+  const focusTrigger = () => triggerRef.current?.focus();
+
+  const close = (restoreFocus: boolean) => {
+    setOpen(false);
+    if (restoreFocus) focusTrigger();
+  };
 
   const move = (direction: 1 | -1) => {
     if (!options.length) return;
@@ -61,12 +76,15 @@ export function Select({
     const option = options[index];
     if (!option || option.disabled) return;
     onChange(option.value);
-    setOpen(false);
+    close(true);
   };
 
   const openMenu = () => {
     const fallback = options.findIndex((option) => !option.disabled);
     setActiveIndex(selectedIndex >= 0 ? selectedIndex : Math.max(0, fallback));
+    const rect = rootRef.current?.getBoundingClientRect();
+    const estimatedHeight = Math.min(286, options.length * 38 + 12);
+    setPlacement(rect && window.innerHeight - rect.bottom < estimatedHeight && rect.top > estimatedHeight ? "top" : "bottom");
     setOpen(true);
   };
 
@@ -91,15 +109,16 @@ export function Select({
       if (open) choose(activeIndex); else openMenu();
     } else if (event.key === "Escape" && open) {
       event.preventDefault();
-      setOpen(false);
+      close(true);
     } else if (event.key === "Tab") {
       setOpen(false);
     }
   };
 
   return (
-    <div ref={rootRef} className={`ui-select ${open ? "open" : ""} ${className}`.trim()}>
+    <div ref={rootRef} className={`ui-select ${open ? "open" : ""} ${className}`.trim()} data-placement={placement}>
       <button
+        ref={triggerRef}
         id={triggerId}
         type="button"
         className="ui-select-trigger"
@@ -110,7 +129,7 @@ export function Select({
         aria-controls={listId}
         aria-activedescendant={open ? `${listId}-option-${activeIndex}` : undefined}
         disabled={disabled}
-        onClick={() => { if (open) setOpen(false); else openMenu(); }}
+        onClick={() => { if (open) close(false); else openMenu(); }}
         onKeyDown={onKeyDown}
       >
         <span className={selected ? "" : "ui-select-placeholder"}>{selected?.label ?? placeholder}</span>
@@ -119,7 +138,7 @@ export function Select({
         </svg>
       </button>
       {open ? (
-        <div id={listId} className="ui-select-menu" role="listbox" aria-label={ariaLabel}>
+        <div ref={menuRef} id={listId} className="ui-select-menu" role="listbox" aria-label={ariaLabel}>
           {options.map((option, index) => (
             <button
               key={option.value}

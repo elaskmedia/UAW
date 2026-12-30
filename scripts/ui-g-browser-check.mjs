@@ -1,0 +1,340 @@
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer as createNetServer } from "node:net";
+import { tmpdir } from "node:os";
+import { extname, join, resolve, sep } from "node:path";
+
+const root = resolve("apps/desktop/dist");
+const edgeCandidates = [
+  process.env.UAW_BROWSER_PATH,
+  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+].filter(Boolean);
+const browserPath = edgeCandidates.find((candidate) => existsSync(candidate));
+if (!browserPath) throw new Error("Microsoft Edge or Chromium was not found. Set UAW_BROWSER_PATH.");
+if (!existsSync(join(root, "index.html"))) throw new Error("Run npm --prefix apps/desktop run build before this check.");
+
+const screenshotDir = process.argv.includes("--screenshots")
+  ? resolve(process.argv[process.argv.indexOf("--screenshots") + 1])
+  : null;
+
+const mime = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".ttf": "font/ttf",
+  ".png": "image/png",
+  ".webm": "video/webm",
+};
+
+function freePort() {
+  return new Promise((resolvePort, reject) => {
+    const server = createNetServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => resolvePort(typeof address === "object" && address ? address.port : 0));
+    });
+  });
+}
+
+function staticServer() {
+  return createServer(async (request, response) => {
+    try {
+      const pathname = decodeURIComponent(new URL(request.url ?? "/", "http://127.0.0.1").pathname);
+      if (pathname === "/favicon.ico") {
+        response.writeHead(204);
+        response.end();
+        return;
+      }
+      const file = resolve(root, "." + (pathname === "/" ? "/index.html" : pathname));
+      if (file !== root && !file.startsWith(root + sep)) throw new Error("forbidden");
+      const body = await readFile(file);
+      response.writeHead(200, { "content-type": mime[extname(file)] ?? "application/octet-stream", "cache-control": "no-store" });
+      response.end(body);
+    } catch {
+      response.writeHead(404);
+      response.end("not found");
+    }
+  });
+}
+
+const delay = (ms) => new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
+
+class Cdp {
+  constructor(url) {
+    this.nextId = 1;
+    this.pending = new Map();
+    this.listeners = new Map();
+    this.socket = new WebSocket(url);
+    this.ready = new Promise((resolveReady, rejectReady) => {
+      this.socket.addEventListener("open", resolveReady, { once: true });
+      this.socket.addEventListener("error", rejectReady, { once: true });
+    });
+    this.socket.addEventListener("message", (event) => {
+      const message = JSON.parse(String(event.data));
+      if (message.id) {
+        const pending = this.pending.get(message.id);
+        if (!pending) return;
+        this.pending.delete(message.id);
+        if (message.error) pending.reject(new Error(message.error.message));
+        else pending.resolve(message.result);
+      } else if (message.method) {
+        for (const listener of this.listeners.get(message.method) ?? []) listener(message.params);
+      }
+    });
+  }
+  async send(method, params = {}) {
+    await this.ready;
+    const id = this.nextId++;
+    return new Promise((resolveCall, rejectCall) => {
+      this.pending.set(id, { resolve: resolveCall, reject: rejectCall });
+      this.socket.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  on(method, listener) {
+    if (!this.listeners.has(method)) this.listeners.set(method, []);
+    this.listeners.get(method).push(listener);
+  }
+  close() { this.socket.close(); }
+}
+
+const mockSource = `
+(() => {
+  const now = Date.now();
+  const providers = [
+    { id: 1, name: "Ollama Local", mode: "local", kind: "ollama", base_url: "http://127.0.0.1:11434", default_model: "qwen2.5:7b", enabled: true, has_api_key: false },
+    { id: 2, name: "OpenAI", mode: "cloud", kind: "openai_compatible", base_url: "https://api.openai.com/v1", default_model: "gpt-4.1-mini", enabled: true, has_api_key: true },
+  ];
+  const conversations = [
+    { id: 1, title: "Проверка интерфейса UAW", mode: "local", provider_id: 1, provider_name: "Ollama Local", model: "qwen2.5:7b", system_prompt: "", temperature: 0.7, max_tokens: 2048, updated_at_unix_ms: now },
+  ];
+  const messages = [
+    { id: 1, conversation_id: 1, role: "user", content: "Проверьте новый интерфейс и покажите, что изменилось.", status: "complete", error: null, created_at_unix_ms: now - 2000 },
+    { id: 2, conversation_id: 1, role: "assistant", content: "Готово. Композер объединён в одну панель, а навигация и верхняя строка оформлены как плавающие острова.", status: "complete", error: null, created_at_unix_ms: now - 1000 },
+  ];
+  const tasks = [
+    { id: 7, goal: "Подготовить сводку по проекту", status: "running", plan: { steps: [{ title: "Собрать данные" }] }, result: null, error: null, mode: "local", provider_id: 1, recovery_count: 0, recovery_pending: false, checkpoints: [], created_at_unix_ms: now - 5000, updated_at_unix_ms: now - 500 },
+    { id: 8, goal: "Проверить документы", status: "awaiting_confirmation", plan: { steps: [{ title: "Открыть файл" }] }, result: null, error: null, mode: "local", provider_id: 1, recovery_count: 0, recovery_pending: false, checkpoints: [], created_at_unix_ms: now - 4000, updated_at_unix_ms: now - 400 },
+  ];
+  const jobs = [
+    { id: 31, label: "Векторный постер", status: "running", prompt_id: "mock-prompt", outputs: null, error: null, attempts: 1, created_at_unix_ms: now - 3000, started_at_unix_ms: now - 2500, finished_at_unix_ms: null, updated_at_unix_ms: now - 300 },
+  ];
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__TAURI_INTERNALS__ = {
+    transformCallback() { return 1; },
+    unregisterCallback() {},
+    convertFileSrc(value) { return value; },
+    async invoke(command) {
+      switch (command) {
+        case "p1_list_providers": return providers;
+        case "p1_list_conversations": return conversations;
+        case "p1_generation_settings": return { temperature: 0.7, max_tokens: 2048 };
+        case "p1_messages": return messages;
+        case "p1_ollama_model_catalog": return { recommended_id: "qwen2.5:7b", ollama_running: true, installed_models: ["qwen2.5:7b"], entries: [] };
+        case "p2_list_tools": return [{ name: "project.list", description: "Список файлов проекта", permission: "allow" }];
+        case "p2_permission_mode": return "confirm";
+        case "p2_list_tasks": return tasks;
+        case "p5_comfy_jobs": return jobs;
+        case "p5_catalog_status": return { source_configured: false, source_url: null, active_source: "local", catalog_version: 0, generated_at: null, checked_at_unix_ms: null, last_error: null, updates: [] };
+        case "p5_comfy_capability": return null;
+        case "p4_comfy_engine_status": return null;
+        case "backup_take_notice": return null;
+        default: return [];
+      }
+    },
+  };
+})();
+`;
+
+const server = staticServer();
+await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+const pagePort = server.address().port;
+const debugPort = await freePort();
+const profileDir = join(tmpdir(), "uaw-ui-g-" + process.pid + "-" + Date.now());
+await mkdir(profileDir, { recursive: true });
+const browser = spawn(browserPath, [
+  "--headless=new",
+  "--disable-gpu",
+  "--no-first-run",
+  "--no-default-browser-check",
+  "--disable-extensions",
+  "--autoplay-policy=no-user-gesture-required",
+  "--remote-debugging-port=" + debugPort,
+  "--user-data-dir=" + profileDir,
+  "--window-size=1366,768",
+  "about:blank",
+], { stdio: "ignore", windowsHide: true });
+
+let cdp;
+const errors = [];
+const failures = [];
+const check = (condition, message) => {
+  if (!condition) failures.push(message);
+};
+
+try {
+  let targets;
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    try {
+      targets = await (await fetch("http://127.0.0.1:" + debugPort + "/json")).json();
+      if (targets.some((target) => target.type === "page")) break;
+    } catch {}
+    await delay(100);
+  }
+  const target = targets?.find((item) => item.type === "page");
+  if (!target) throw new Error("Chromium page target was not created.");
+  cdp = new Cdp(target.webSocketDebuggerUrl);
+  await Promise.all([cdp.send("Page.enable"), cdp.send("Runtime.enable"), cdp.send("Log.enable"), cdp.send("Network.enable")]);
+  cdp.on("Runtime.exceptionThrown", (event) => errors.push(event.exceptionDetails?.text ?? "Runtime exception"));
+  cdp.on("Runtime.consoleAPICalled", (event) => {
+    if (event.type === "error") errors.push(event.args?.map((arg) => arg.value ?? arg.description ?? "").join(" "));
+    if (event.type === "assert") errors.push("console.assert failed");
+  });
+  cdp.on("Log.entryAdded", (event) => {
+    if (event.entry?.level === "error") errors.push(event.entry.text);
+  });
+  await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: mockSource });
+
+  const evaluate = async (expression) => {
+    const result = await cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+    return result.result?.value;
+  };
+  const waitFor = async (expression, timeout = 8000) => {
+    const started = Date.now();
+    while (Date.now() - started < timeout) {
+      if (await evaluate(expression)) return;
+      await delay(80);
+    }
+    throw new Error("Timed out waiting for: " + expression);
+  };
+  const viewport = async (width, height) => {
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await delay(180);
+  };
+  const reload = async () => {
+    await cdp.send("Page.navigate", { url: "http://127.0.0.1:" + pagePort + "/" });
+    await waitFor("Boolean(document.querySelector('.app-shell'))");
+    await waitFor("!document.querySelector('.splash-screen')", 9000);
+    await delay(160);
+  };
+  const setStorage = async (values) => {
+    await evaluate("(() => { const values = " + JSON.stringify(values) + "; for (const [key, value] of Object.entries(values)) localStorage.setItem(key, value); })()");
+  };
+  const capture = async (name) => {
+    if (!screenshotDir) return;
+    await mkdir(screenshotDir, { recursive: true });
+    const image = await cdp.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+    await writeFile(join(screenshotDir, name + ".png"), Buffer.from(image.data, "base64"));
+  };
+  const inspectLayout = () => evaluate(`(() => {
+    const visible = (el) => { const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.display !== "none" && s.visibility !== "hidden" && r.width > 1 && r.height > 1; };
+    const selectors = ".topbar,.sidebar,.page-scroll,.chat-surface,.composer-pill,.composer-controls > *,.top-actions button,.queue-popover,.response-style-popover,.ui-select-menu";
+    const overflow = [...document.querySelectorAll(selectors)].filter(visible).filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.left < -1 || r.right > innerWidth + 1 || r.top < -1 || r.bottom > innerHeight + 1;
+    }).map((el) => ({ className: String(el.className), tag: el.tagName, rect: (() => { const r = el.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)]; })() }));
+    const clipped = [...document.querySelectorAll(".top-actions button,.sidebar-nav button,.sidebar-foot-btn,.composer-controls button,.composer-controls .ui-select-trigger > span:first-child")].filter(visible).filter((el) => el.scrollWidth > el.clientWidth + 2 && !["hidden", "clip"].includes(getComputedStyle(el).overflowX)).map((el) => ({ text: el.textContent?.trim().slice(0, 50), scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
+    const sidebar = document.querySelector(".sidebar");
+    const sidebarOverflowX = sidebar ? sidebar.scrollWidth - sidebar.clientWidth : 0;
+    return { viewport: [innerWidth, innerHeight], documentWidth: document.documentElement.scrollWidth, bodyWidth: document.body.scrollWidth, overflow, clipped, sidebarOverflowX, dir: document.documentElement.dir, lang: document.documentElement.lang };
+  })()`);
+
+  await viewport(1366, 768);
+  await reload();
+  check(await evaluate("Boolean(document.querySelector('.chat-surface .composer-pill .composer-controls .composer-mode'))") , "Chat view is not rendered with the unified composer pill.");
+  check(await evaluate("document.querySelectorAll('.composer-pill').length === 1 && Boolean(document.querySelector('.composer-pill textarea')) && Boolean(document.querySelector('.composer-pill .composer-model')) && Boolean(document.querySelector('.composer-pill .response-style')) && Boolean(document.querySelector('.composer-pill .attach-button'))"), "The composer does not contain message, model, mode, style and attachment controls in one pill.");
+  check(await evaluate("getComputedStyle(document.querySelector('.sidebar')).backdropFilter !== 'none'"), "Transparent islands are enabled, but the sidebar has no backdrop blur.");
+  check(await evaluate("getComputedStyle(document.querySelector('.composer-pill')).position === 'relative'"), "Composer pill is not positioned for anchored popovers.");
+  const baseLayout = await inspectLayout();
+  check(baseLayout.documentWidth <= baseLayout.viewport[0] && baseLayout.overflow.length === 0 && baseLayout.sidebarOverflowX <= 1, "Base 1366x768 layout overflows: " + JSON.stringify(baseLayout));
+  await capture("ui-g-1366-dark");
+
+  await evaluate("(() => { const button = document.querySelector('.help-toggle'); button.focus(); button.click(); })()");
+  await waitFor("Boolean(document.querySelector('[role=dialog].help-modal'))");
+  await waitFor("Boolean(document.querySelector('.help-modal')?.contains(document.activeElement))", 2000).catch(() => undefined);
+  check(await evaluate("Boolean(document.querySelector('.help-modal')?.contains(document.activeElement))"), "Help dialog did not receive focus.");
+  await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
+  await waitFor("!document.querySelector('[role=dialog].help-modal')");
+  await waitFor("Boolean(document.activeElement?.classList.contains('help-toggle'))", 2000).catch(() => undefined);
+  check(await evaluate("document.activeElement?.classList.contains('help-toggle')"), "Focus did not return to Help after Escape.");
+
+  await evaluate("(() => { const t = document.querySelector('.composer-model .ui-select-trigger'); t.focus(); t.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); })()");
+  await waitFor("Boolean(document.querySelector('.composer-model .ui-select-menu'))");
+  const menuState = await evaluate("(() => { const root = document.querySelector('.composer-model'); const menu = root.querySelector('.ui-select-menu'); const r = menu.getBoundingClientRect(); return { placement: root.dataset.placement, inside: r.top >= 0 && r.bottom <= innerHeight, animation: getComputedStyle(menu).animationName }; })()");
+  check(menuState.placement === "top" && menuState.inside, "Composer model list does not open upward inside the viewport: " + JSON.stringify(menuState));
+  check(menuState.animation.includes("popover-in"), "Select list has no origin animation: " + JSON.stringify(menuState));
+  await evaluate("document.querySelector('.composer-model .ui-select-trigger').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
+  await waitFor("!document.querySelector('.composer-model .ui-select-menu')");
+  check(await evaluate("document.activeElement === document.querySelector('.composer-model .ui-select-trigger')"), "Select did not restore focus after Escape.");
+
+  await setStorage({ "uaw-advanced": "1", "uaw-high-contrast": "1", "uaw-reduce-transparency": "1", "uaw-calm-motion": "1" });
+  await reload();
+  check(await evaluate("document.documentElement.dataset.contrast === 'high' && document.documentElement.dataset.transparency === 'off' && document.documentElement.dataset.motion === 'reduced'"), "Saved accessibility preferences were not applied to the document.");
+  check(await evaluate("getComputedStyle(document.querySelector('.topbar')).backdropFilter === 'none'"), "Opaque-islands preference still leaves backdrop blur enabled.");
+  check(await evaluate("parseFloat(getComputedStyle(document.querySelector('.topbar button')).transitionDuration) < 0.02"), "Calm-motion preference still leaves long transitions enabled.");
+  await evaluate("document.querySelector('.queue-trigger').click()");
+  await waitFor("Boolean(document.querySelector('.queue-popover'))");
+  const queueState = await evaluate("(() => { const el = document.querySelector('.queue-popover'); const r = el.getBoundingClientRect(); return { inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, animation: getComputedStyle(el).animationName, items: el.querySelectorAll('.queue-item').length }; })()");
+  check(queueState.inside && queueState.items >= 2 && queueState.animation.includes("popover-in"), "Queue popover is outside the viewport or misses its origin animation: " + JSON.stringify(queueState));
+  await capture("ui-g-queue-high-contrast");
+  await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
+  await waitFor("!document.querySelector('.queue-popover')");
+  await waitFor("document.activeElement === document.querySelector('.queue-trigger')", 2000).catch(() => undefined);
+  check(await evaluate("document.activeElement === document.querySelector('.queue-trigger')"), "Queue popover did not return focus after Escape.");
+
+  await setStorage({ "uaw-high-contrast": "0", "uaw-reduce-transparency": "0", "uaw-calm-motion": "0", "uaw-theme": "dark", "uaw-locale": "ru", "uaw-advanced": "1" });
+  await reload();
+  for (const [width, height] of [[1418, 897], [700, 800], [640, 480], [1366, 768]]) {
+    await viewport(width, height);
+    const layout = await inspectLayout();
+    check(layout.documentWidth <= width && layout.overflow.length === 0 && layout.clipped.length === 0 && layout.sidebarOverflowX <= 1, "Layout failed at " + width + "x" + height + ": " + JSON.stringify(layout));
+  }
+
+  const languages = ["ru", "en", "zh", "hi", "es", "fr", "ar", "pt", "bn", "ur"];
+  for (const locale of languages) {
+    await viewport(locale === "ar" ? 700 : 1366, locale === "ar" ? 800 : 768);
+    await setStorage({ "uaw-locale": locale, "uaw-theme": locale === "ar" ? "light" : "dark", "uaw-advanced": "1", "uaw-high-contrast": "0", "uaw-reduce-transparency": "0", "uaw-calm-motion": "0" });
+    await reload();
+    const layout = await inspectLayout();
+    check(layout.documentWidth <= layout.viewport[0] && layout.overflow.length === 0 && layout.clipped.length === 0 && layout.sidebarOverflowX <= 1, "Locale " + locale + " has an overflow or clipped control: " + JSON.stringify(layout));
+    if (locale === "ar") {
+      check(layout.dir === "rtl", "Arabic locale did not switch the document to RTL.");
+      check(await evaluate("document.querySelector('.composer-pill')?.getBoundingClientRect().left >= 0"), "Arabic RTL layout moves the composer outside the viewport.");
+      await capture("ui-g-700-light-ar-rtl");
+    }
+    if (locale === "ur") check(layout.dir === "rtl", "Urdu locale did not switch the document to RTL.");
+  }
+
+  await viewport(1366, 768);
+  await setStorage({ "uaw-locale": "ru", "uaw-theme": "light", "uaw-advanced": "0" });
+  await reload();
+  await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.includes('Настройки'))?.click()");
+  await waitFor("Boolean(document.querySelector('.appearance-panel'))");
+  const appearanceLayout = await inspectLayout();
+  check(appearanceLayout.documentWidth <= 1366 && appearanceLayout.overflow.length === 0 && appearanceLayout.sidebarOverflowX <= 1, "Appearance settings panel overflows: " + JSON.stringify(appearanceLayout));
+  await capture("ui-g-settings-light");
+
+  await setStorage({ "uaw-theme": "dark" });
+  await reload();
+  check(errors.length === 0, "Browser console/runtime errors: " + JSON.stringify(errors));
+} finally {
+  cdp?.close();
+  browser.kill();
+  await new Promise((resolveClose) => server.close(resolveClose));
+  await delay(250);
+  await rm(profileDir, { recursive: true, force: true });
+}
+
+if (failures.length) {
+  console.error("UI-G browser check failed:");
+  for (const failure of failures) console.error("- " + failure);
+  process.exitCode = 1;
+} else {
+  console.log("UI-G browser check passed: dark/light, high contrast, opaque fallback, calm motion, keyboard focus, queue, composer, 4 viewport sizes and 10 locales (including RTL).");
+  if (screenshotDir) console.log("Screenshots: " + screenshotDir);
+}
