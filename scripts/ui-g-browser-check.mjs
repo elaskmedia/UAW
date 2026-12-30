@@ -121,8 +121,15 @@ const mockSource = `
     { id: 8, goal: "Проверить документы", status: "awaiting_confirmation", plan: { steps: [{ title: "Открыть файл" }] }, result: null, error: null, mode: "local", provider_id: 1, recovery_count: 0, recovery_pending: false, checkpoints: [], created_at_unix_ms: now - 4000, updated_at_unix_ms: now - 400 },
   ];
   const jobs = [
-    { id: 31, label: "Векторный постер", status: "running", prompt_id: "mock-prompt", outputs: null, error: null, attempts: 1, created_at_unix_ms: now - 3000, started_at_unix_ms: now - 2500, finished_at_unix_ms: null, updated_at_unix_ms: now - 300 },
+    { id: 32, label: "Зимний домик у озера", kind: "image", status: "completed", prompt_id: "mock-image", parameters: { prompt: "Зимний домик у озера, тёплый свет в окнах, мягкий снег", negative_prompt: "", width: 768, height: 768, steps: 20, cfg_scale: 7, seed: 42 }, provenance: null, outputs: { files: [{ relative_path: "media/comfy/mock-image/45/UAW/image_00001_.png", node_id: "45", content_type: "image/png", bytes: 245760 }] }, error: null, attempts: 1, created_at_unix_ms: now - 8000, started_at_unix_ms: now - 7500, finished_at_unix_ms: now - 3000, updated_at_unix_ms: now - 3000 },
+    { id: 31, label: "Векторный постер", kind: "image", status: "running", prompt_id: "mock-prompt", parameters: { prompt: "Векторный постер", width: 512, height: 512, steps: 20, cfg_scale: 7, seed: 17 }, provenance: null, outputs: null, error: null, attempts: 1, created_at_unix_ms: now - 3000, started_at_unix_ms: now - 2500, finished_at_unix_ms: null, updated_at_unix_ms: now - 300 },
   ];
+  const imageCatalog = {
+    schema_version: "1",
+    recommended_id: "sd15-fp16",
+    models: [{ id: "sd15-fp16", name: "Stable Diffusion 1.5 FP16", description: "Компактная модель для иллюстраций, портретов и фонов.", file_name: "v1-5-pruned-emaonly-fp16.safetensors", homepage: "https://huggingface.co/", license: "CreativeML OpenRAIL-M", sha256: "abcdef0123456789", size_bytes: 2130444288, min_ram_bytes: 8589934592, recommended_vram_bytes: 4294967296, recommended_width: 512, recommended_height: 512, installed: true, integrity: "ok", compatible: true, resource_state: "ready", resource_note: "Модель готова к локальной генерации.", recommended: true }],
+  };
+  const comfyEngine = { id: "comfyui", lifecycle: "running", installed: true, executable: null, endpoint: "http://127.0.0.1:8188", pid: 1234, started_at_unix_ms: now - 6000, detail: "Локальный ComfyUI готов.", log_tail: [] };
   const p6 = { permission_mode: "confirm", domains: ["127.0.0.1"], apps: ["notepad.exe"], sessions: [{ id: 1, kind: "browser", target: "http://127.0.0.1:43123/", status: "active", summary: "http://127.0.0.1:43123/", created_at_unix_ms: now - 2000, updated_at_unix_ms: now - 500 }], audit: [{ id: 1, session_id: 1, action: "observe", target: null, status: "completed", detail: null, created_at_unix_ms: now - 400 }], pending_count: 0 };
   const music = {
     engine: { id: "acestep", lifecycle: "running", installed: true, endpoint: "http://127.0.0.1:8001", pid: 1234, detail: "ACE-Step 1.5 готов. Генерация идёт только на этом компьютере.", log_tail: [], home: "C:\\\\Users\\\\mock\\\\UAW\\\\engines\\\\acestep", model_profile: "acestep-v15-turbo + acestep-5Hz-lm-0.6B", model_license: "MIT" },
@@ -160,14 +167,17 @@ const mockSource = `
         case "p1_list_conversations": return conversations;
         case "p1_generation_settings": return { temperature: 0.7, max_tokens: 2048 };
         case "p1_messages": return messages;
+        case "p1_generate_text": return { text: "[Verse]\\nСнег ложится на окно,\\nВ доме тихо и тепло.\\n[Chorus]\\nПусть огни горят всю ночь,\\nИ зима уходит прочь.", provider_id: 1, provider_name: "Ollama Local", model: "qwen2.5:7b" };
         case "p1_ollama_model_catalog": return { recommended_id: "qwen2.5:7b", ollama_running: true, installed_models: ["qwen2.5:7b"], entries: [] };
         case "p2_list_tools": return [{ name: "project.list", description: "Список файлов проекта", permission: "allow" }];
         case "p2_permission_mode": return "confirm";
         case "p2_list_tasks": return tasks;
         case "p5_comfy_jobs": return jobs;
+        case "p5_image_model_catalog": return imageCatalog;
+        case "p5_comfy_preview": return 'data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%20800%20600%22%3E%3Cdefs%3E%3ClinearGradient%20id=%22s%22%20x1=%220%22%20y1=%220%22%20x2=%220%22%20y2=%221%22%3E%3Cstop%20offset=%220%22%20stop-color=%22%2317233f%22/%3E%3Cstop%20offset=%22.6%22%20stop-color=%22%238a6079%22/%3E%3Cstop%20offset=%221%22%20stop-color=%22%23e8b87d%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect%20width=%22800%22%20height=%22600%22%20fill=%22url(%23s)%22/%3E%3Ccircle%20cx=%22620%22%20cy=%22130%22%20r=%2242%22%20fill=%22%23ffe8b4%22/%3E%3Cpath%20d=%22M0%20430%20170%20300l120%2090%20120-150%20190%20190%20100-80%20100%2080v170H0z%22%20fill=%22%23111a2d%22/%3E%3Cpath%20d=%22M260%20430h280v100H260z%22%20fill=%22%232a1c20%22/%3E%3Cpath%20d=%22M235%20435%20400%20320l165%20115z%22%20fill=%22%23d9c2b0%22/%3E%3Crect%20x=%22365%22%20y=%22470%22%20width=%2270%22%20height=%2260%22%20fill=%22%23f6c774%22/%3E%3C/svg%3E';
         case "p5_catalog_status": return { source_configured: false, source_url: null, active_source: "local", catalog_version: 0, generated_at: null, checked_at_unix_ms: null, last_error: null, updates: [] };
         case "p5_comfy_capability": return null;
-        case "p4_comfy_engine_status": return null;
+        case "p4_comfy_engine_status": return comfyEngine;
         case "backup_take_notice": return null;
         case "p6_overview": return p6;
         case "p6_observe": return { kind: "browser", summary: { url: "http://127.0.0.1:43123/", title: "UAW P6 Local" }, text: "UAW control smoke", elements: [{ ref: "e1", role: "button", name: "Run local action", value: "", enabled: true }], fingerprint: "mock" };
@@ -228,7 +238,7 @@ try {
   if (!target) throw new Error("Chromium page target was not created.");
   cdp = new Cdp(target.webSocketDebuggerUrl);
   await Promise.all([cdp.send("Page.enable"), cdp.send("Runtime.enable"), cdp.send("Log.enable"), cdp.send("Network.enable")]);
-  cdp.on("Runtime.exceptionThrown", (event) => errors.push(event.exceptionDetails?.text ?? "Runtime exception"));
+  cdp.on("Runtime.exceptionThrown", (event) => errors.push(event.exceptionDetails?.exception?.description ?? event.exceptionDetails?.text ?? "Runtime exception"));
   cdp.on("Runtime.consoleAPICalled", (event) => {
     if (event.type === "error") errors.push(event.args?.map((arg) => arg.value ?? arg.description ?? "").join(" "));
     if (event.type === "assert") errors.push("console.assert failed");
@@ -281,6 +291,16 @@ try {
     const sidebar = document.querySelector(".sidebar");
     const sidebarOverflowX = sidebar ? sidebar.scrollWidth - sidebar.clientWidth : 0;
     return { viewport: [innerWidth, innerHeight], documentWidth: document.documentElement.scrollWidth, bodyWidth: document.body.scrollWidth, overflow, clipped, sidebarOverflowX, dir: document.documentElement.dir, lang: document.documentElement.lang };
+  })()`);
+
+  const inspectWorkshop = () => evaluate(`(() => {
+    const root = document.querySelector('.workshop');
+    if (!root) return { missing: true };
+    const visible = (el) => { const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 1 && r.height > 1; };
+    const overflow = [...root.querySelectorAll('*')].filter(visible).filter((el) => { const r = el.getBoundingClientRect(); return r.left < -1 || r.right > innerWidth + 1; }).map((el) => { const r = el.getBoundingClientRect(); return { className: String(el.className).slice(0, 80), tag: el.tagName, rect: [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)] }; });
+    const frame = root.querySelector('.workshop-frame');
+    const r = frame ? frame.getBoundingClientRect() : null;
+    return { documentWidth: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth), overflow, frameRight: r ? Math.round(r.right) : null, viewport: innerWidth };
   })()`);
 
   await viewport(1366, 768);
@@ -384,6 +404,58 @@ try {
   check(videoLayout.documentWidth <= 1366 && videoLayout.overflow.length === 0 && videoLayout.clipped.length === 0, "P8 video screen overflows: " + JSON.stringify(videoLayout));
   check(await evaluate("document.querySelectorAll('.video-studio .music-job').length === 1 && document.querySelector('.video-studio')?.textContent?.includes('Wan2.2 TI2V-5B') && document.querySelector('.video-studio')?.textContent?.includes('Только локально') && document.querySelector('.video-studio')?.textContent?.includes('export.mp4')"), "P8 video screen did not render model, engine and verified export.");
   await capture("ui-g-p8-video");
+
+    const today = new Date();
+    const expectedWinter = today.getMonth() === 11 || today.getMonth() === 0 || (today.getMonth() === 1 && today.getDate() === 1);
+
+    await viewport(1366, 768);
+    await setStorage({ "uaw-locale": "ru", "uaw-theme": "dark", "uaw-advanced": "0", "uaw-high-contrast": "0", "uaw-reduce-transparency": "0", "uaw-calm-motion": "0" });
+    await reload();
+    await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.trim() === 'Мастерская')?.click()");
+    await waitFor("Boolean(document.querySelector('.workshop .image-workshop-tool'))");
+    await waitFor("Boolean(document.querySelector('.image-preview'))", 5000);
+    check(await evaluate("document.querySelectorAll('.workshop-tabs [role=tab]').length === 4 && Boolean(document.querySelector('#image-workshop-prompt')) && document.querySelectorAll('.workshop-settings-grid label').length === 4 && Boolean(document.querySelector('.image-workshop-tool .workshop-generate-button'))"), "Workshop image screen is missing tool tabs, prompt, settings or generate button.");
+    check(await evaluate("document.querySelectorAll('.workshop-right-tabs [role=tab]').length === 2 && Boolean(document.querySelector('.image-preview')) && document.querySelector('.image-workshop-result')?.textContent?.includes('Зимний домик у озера')"), "Workshop image result does not show preview, metadata and result/history tabs.");
+    const seasonState = await evaluate("({ season: document.documentElement.dataset.season, garland: Boolean(document.querySelector('.winter-garland')), bulbs: document.querySelectorAll('.winter-garland span').length, snow: Boolean(document.querySelector('.workshop-snow')) })");
+    check(seasonState.season === (expectedWinter ? "winter" : "none") && seasonState.garland === expectedWinter && seasonState.bulbs === (expectedWinter ? 18 : 0) && seasonState.snow === expectedWinter, "Winter theme state does not match the system date: " + JSON.stringify(seasonState));
+    const workshopLayout = await inspectWorkshop();
+    check(workshopLayout.documentWidth <= 1366 && workshopLayout.overflow.length === 0 && workshopLayout.frameRight <= 1366, "Workshop image screen overflows at 1366x768: " + JSON.stringify(workshopLayout));
+    await capture("ui-g-workshop-image");
+
+    await evaluate("Array.from(document.querySelectorAll('.workshop-right-tabs [role=tab]')).find((button) => button.textContent?.includes('История'))?.click()");
+    await waitFor("document.querySelectorAll('.workshop-history-item').length >= 2");
+    check(await evaluate("document.querySelectorAll('.workshop-history-item').length === 2 && document.querySelector('.workshop-history-item')?.textContent?.includes('Открыть результат')"), "Workshop image history does not list completed and running jobs.");
+    await evaluate("document.querySelector('.workshop-history-item .secondary')?.click()");
+    await waitFor("Boolean(document.querySelector('.image-preview'))");
+
+    await viewport(640, 480);
+    const smallWorkshopLayout = await inspectWorkshop();
+    check(smallWorkshopLayout.documentWidth <= 640 && smallWorkshopLayout.overflow.length === 0, "Workshop image screen overflows at 640x480: " + JSON.stringify(smallWorkshopLayout));
+    await viewport(1366, 768);
+
+    await evaluate("Array.from(document.querySelectorAll('.workshop-tabs [role=tab]')).find((button) => button.textContent?.includes('Видео'))?.click()");
+    await waitFor("Boolean(document.querySelector('.workshop .video-studio.workshop-embed .music-job'))");
+    check(await evaluate("Boolean(document.querySelector('.workshop .video-studio.workshop-embed .video-compose-panel textarea')) && Boolean(document.querySelector('.workshop .video-studio.workshop-embed .music-grid + .video-compose-panel'))"), "Workshop video tool is missing prompt and settings panels.");
+    const videoWorkshopLayout = await inspectWorkshop();
+    check(videoWorkshopLayout.documentWidth <= 1366 && videoWorkshopLayout.overflow.length === 0, "Workshop video screen overflows: " + JSON.stringify(videoWorkshopLayout));
+
+    await evaluate("Array.from(document.querySelectorAll('.workshop-tabs [role=tab]')).find((button) => button.textContent?.includes('Звук'))?.click()");
+    await waitFor("Boolean(document.querySelector('.workshop .music-studio.workshop-embed.instrumental-only'))");
+    check(await evaluate("!document.querySelector('.instrumental-only #music-lyrics') && document.querySelector('.instrumental-only')?.textContent?.includes('Создать звуковую сцену') && document.querySelector('.instrumental-only')?.textContent?.includes('ACE-Step')"), "Workshop sound tool did not render the instrumental-only workflow.");
+    const soundWorkshopLayout = await inspectWorkshop();
+    check(soundWorkshopLayout.documentWidth <= 1366 && soundWorkshopLayout.overflow.length === 0, "Workshop sound screen overflows: " + JSON.stringify(soundWorkshopLayout));
+
+    await evaluate("Array.from(document.querySelectorAll('.workshop-tabs [role=tab]')).find((button) => button.textContent?.includes('Музыка'))?.click()");
+    await waitFor("Boolean(document.querySelector('.workshop .music-studio.workshop-embed:not(.instrumental-only) #music-lyrics'))");
+    check(await evaluate("document.querySelectorAll('.lyrics-actions button').length === 2 && document.querySelector('.lyrics-actions')?.textContent?.includes('Написать текст') && document.querySelector('.lyrics-actions')?.textContent?.includes('Улучшить текст')"), "Workshop music tool is missing lyric generation controls.");
+    await evaluate("(() => { const ta = document.querySelector('.workshop .music-compose-panel textarea'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(ta, 'Тихая зимняя песня о возвращении домой'); ta.dispatchEvent(new Event('input', { bubbles: true })); return true; })()");
+    await waitFor("Boolean(Array.from(document.querySelectorAll('.lyrics-actions button')).find((button) => button.textContent?.includes('Написать текст') && !button.disabled))");
+    await evaluate("Array.from(document.querySelectorAll('.lyrics-actions button')).find((button) => button.textContent?.includes('Написать текст'))?.click()");
+    await waitFor("document.querySelector('#music-lyrics')?.value?.includes('Снег ложится на окно')", 5000);
+    check(await evaluate("document.querySelector('.workshop .music-studio .notice')?.textContent?.includes('Текст готов: Ollama Local')"), "Lyric generation did not report the provider and fill the lyrics field.");
+    const musicWorkshopLayout = await inspectWorkshop();
+    check(musicWorkshopLayout.documentWidth <= 1366 && musicWorkshopLayout.overflow.length === 0, "Workshop music screen overflows: " + JSON.stringify(musicWorkshopLayout));
+    await capture("ui-g-workshop-music");
 
   await viewport(1366, 768);
   await setStorage({ "uaw-locale": "ru", "uaw-theme": "light", "uaw-advanced": "0" });

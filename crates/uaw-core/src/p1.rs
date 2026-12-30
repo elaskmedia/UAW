@@ -148,6 +148,29 @@ pub struct SendMessageResult {
     pub assistant_message: MessageView,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct GenerateTextInput {
+    pub prompt: String,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub provider_id: Option<i64>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GenerateTextResult {
+    pub text: String,
+    pub provider_id: i64,
+    pub provider_name: String,
+    pub model: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct GenerationRateSample {
     pub provider: String,
@@ -895,6 +918,121 @@ impl P1Service {
         })
     }
 
+    /// Generates auxiliary text, such as song lyrics, without creating a chat
+    /// conversation or persisting the prompt and response.
+    pub fn generate_text(&self, input: GenerateTextInput) -> Result<GenerateTextResult, String> {
+        let prompt = input.prompt.trim();
+        if prompt.is_empty() {
+            return Err("prompt is empty".to_owned());
+        }
+        if prompt.len() > 1_000_000 {
+            return Err("prompt is too large".to_owned());
+        }
+        let system_prompt = input.system_prompt.unwrap_or_default().trim().to_owned();
+        if system_prompt.len() > 20_000 {
+            return Err("system prompt is too large".to_owned());
+        }
+        let provider = if let Some(id) = input.provider_id {
+            let provider = self.load_provider(id)?;
+            if !provider.enabled {
+                return Err("selected provider is disabled".to_owned());
+            }
+            provider
+        } else {
+            let connection = self
+                .connection
+                .lock()
+                .map_err(|_| "database lock poisoned".to_owned())?;
+            let id: Option<i64> = connection
+                .query_row(
+                    "SELECT id FROM providers WHERE enabled=1 ORDER BY CASE WHEN mode='local' THEN 0 ELSE 1 END, id LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            drop(connection);
+            let id = id.ok_or_else(|| "no enabled provider configured".to_owned())?;
+            self.load_provider(id)?
+        };
+        validate_endpoint(provider.mode, &provider.base_url)?;
+        let model = input
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(&provider.default_model)
+            .to_owned();
+        if model.is_empty() {
+            return Err("provider has no default model".to_owned());
+        }
+        let temperature = input.temperature.unwrap_or(0.7);
+        let max_tokens = input.max_tokens.unwrap_or(2048);
+        validate_generation(temperature, max_tokens)?;
+
+        let conversation = Conversation {
+            id: 0,
+            mode: provider.mode,
+            provider_id: Some(provider.id),
+            model: model.clone(),
+            system_prompt: system_prompt.clone(),
+            temperature,
+            max_tokens,
+        };
+        let mut api_messages = Vec::new();
+        if !system_prompt.is_empty() {
+            api_messages.push(ApiMessage {
+                role: "system".to_owned(),
+                content: system_prompt,
+            });
+        }
+        api_messages.push(ApiMessage {
+            role: "user".to_owned(),
+            content: prompt.to_owned(),
+        });
+
+        let key = provider_key(&provider)?;
+        let client = http_client(provider.mode)?;
+        let cancel = AtomicBool::new(false);
+        let mut on_delta = |_: &str| Ok(());
+        let mut output = String::new();
+        let mut usage = GenerationUsage::default();
+        match provider.kind {
+            ProviderKind::Ollama => self.stream_ollama(
+                &client,
+                &provider,
+                &conversation,
+                &api_messages,
+                key,
+                &cancel,
+                &mut on_delta,
+                &mut output,
+                &mut usage,
+            ),
+            ProviderKind::OpenAiCompatible => self.stream_openai(
+                &client,
+                &provider,
+                &conversation,
+                &api_messages,
+                key,
+                &cancel,
+                &mut on_delta,
+                &mut output,
+                &mut usage,
+            ),
+        }?;
+        let text = output.trim().to_owned();
+        if text.is_empty() {
+            return Err("provider returned an empty response".to_owned());
+        }
+        Ok(GenerateTextResult {
+            text,
+            provider_id: provider.id,
+            provider_name: provider.name,
+            model,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn stream_openai<F>(
         &self,
@@ -1470,6 +1608,83 @@ mod tests {
         assert_eq!(messages[0].role, "user");
         assert_eq!(messages[1].role, "assistant");
         assert_eq!(messages[1].status, "complete");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn generate_text_returns_text_without_creating_conversation() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            loop {
+                let read = stream.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                if let Some(position) = request.windows(4).position(|window| window == b"\r\n\r\n")
+                {
+                    let headers = String::from_utf8_lossy(&request[..position]);
+                    let content_length = headers
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if request.len() >= position + 4 + content_length {
+                        break;
+                    }
+                }
+            }
+            let body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"[Verse]\\nHello\"}}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            stream.flush().unwrap();
+        });
+
+        let directory = tempdir().unwrap();
+        let root = directory.path().join("data");
+        Database::open(&root.join("metadata").join("uaw.db")).unwrap();
+        let service = P1Service::open(&root).unwrap();
+        let provider = service
+            .save_provider(SaveProviderInput {
+                id: None,
+                name: "Lyrics provider".to_owned(),
+                mode: ChatMode::Local,
+                kind: ProviderKind::OpenAiCompatible,
+                base_url: format!("http://{address}"),
+                default_model: "local-test".to_owned(),
+                api_key: None,
+                enabled: Some(true),
+            })
+            .unwrap();
+        let result = service
+            .generate_text(GenerateTextInput {
+                prompt: "Write a short verse".to_owned(),
+                system_prompt: Some("Return only lyrics".to_owned()),
+                provider_id: None,
+                model: None,
+                temperature: Some(0.8),
+                max_tokens: Some(128),
+            })
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(result.text, "[Verse]\nHello");
+        assert_eq!(result.provider_id, provider.id);
+        assert_eq!(result.provider_name, "Lyrics provider");
+        assert_eq!(result.model, "local-test");
+        assert!(service.list_conversations().unwrap().is_empty());
     }
 
     #[cfg(windows)]

@@ -62,6 +62,13 @@ type MusicOverview = {
 
 type MusicAudioInput = { relative_path: string; name: string; bytes: number };
 
+type GeneratedText = {
+  text: string;
+  provider_id: number;
+  provider_name: string;
+  model: string;
+};
+
 const SOURCE_KINDS = ["cover", "repaint", "continue"];
 const TERMINAL = ["completed", "failed", "cancelled"];
 const statusKey = (status: string) => "music.status." + status;
@@ -85,7 +92,7 @@ function finiteOrNull(value: string): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-export function MusicStudio() {
+export function MusicStudio({ embedded = false, instrumentalOnly = false }: { embedded?: boolean; instrumentalOnly?: boolean } = {}) {
   const { t, localeTag } = useI18n();
   const [overview, setOverview] = useState<MusicOverview | null>(null);
   const [inputs, setInputs] = useState<MusicAudioInput[]>([]);
@@ -128,8 +135,9 @@ export function MusicStudio() {
     return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [refresh]);
 
-  const needsSource = SOURCE_KINDS.includes(kind);
-  const showsLyrics = kind !== "instrumental";
+  const effectiveKind = instrumentalOnly ? "instrumental" : kind;
+  const needsSource = SOURCE_KINDS.includes(effectiveKind);
+  const showsLyrics = effectiveKind !== "instrumental";
   const engine = overview?.engine;
   const isRunning = engine?.lifecycle === "running" || engine?.lifecycle === "starting";
 
@@ -177,16 +185,16 @@ export function MusicStudio() {
     if (!description.trim() || numericDuration === null || numericSteps === null) return;
     if (needsSource && (!parsedSource || !rights)) return;
     const parameters = {
-      kind,
+      kind: effectiveKind,
       description: description.trim(),
       lyrics: showsLyrics ? lyrics : null,
       duration_seconds: numericDuration,
       language,
       seed: seed.trim() ? finiteOrNull(seed) : null,
       steps: numericSteps,
-      cover_strength: kind === "cover" ? finiteOrNull(coverStrength) : null,
-      repaint_start_seconds: kind === "repaint" || kind === "continue" ? finiteOrNull(repaintStart) : null,
-      repaint_end_seconds: kind === "repaint" ? finiteOrNull(repaintEnd) : null,
+      cover_strength: effectiveKind === "cover" ? finiteOrNull(coverStrength) : null,
+      repaint_start_seconds: effectiveKind === "repaint" || effectiveKind === "continue" ? finiteOrNull(repaintStart) : null,
+      repaint_end_seconds: effectiveKind === "repaint" ? finiteOrNull(repaintEnd) : null,
       source_audio: parsedSource,
       rights_confirmed: needsSource ? rights : false,
     };
@@ -211,6 +219,48 @@ export function MusicStudio() {
     });
   }
 
+  async function generateLyrics(improve: boolean) {
+    const idea = description.trim();
+    const draft = lyrics.trim();
+    if (!idea && !(improve && draft)) {
+      setError(t("music.lyricsNeedIdea"));
+      return;
+    }
+    const systemPrompt = [
+      "Ты — автор текстов песен.",
+      "Верни только готовый текст песни с понятной структурой [Verse], [Chorus], [Bridge].",
+      "Не добавляй пояснений, заголовков, кавычек и списка изменений.",
+    ].join(" ");
+    const promptParts = [
+      improve
+        ? "Улучши черновик текста песни: сохрани основную историю и идею, сделай рифмы и ритм естественнее, усиль припев."
+        : "Сочини новый текст песни по описанию.",
+      "Язык текста: " + (language.trim() || "en") + ".",
+      "Длительность песни: " + (duration.trim() || "30") + " секунд.",
+      idea ? "Идея и описание: " + idea : "Описание не указано, опирайся на черновик ниже.",
+      draft ? "Черновик:\n" + draft : "",
+    ].filter(Boolean);
+    setBusy("lyrics");
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await invoke<GeneratedText>("p1_generate_text", {
+        input: {
+          prompt: promptParts.join("\n\n"),
+          system_prompt: systemPrompt,
+          temperature: 0.85,
+          max_tokens: 1200,
+        },
+      });
+      setLyrics(result.text);
+      setNotice(t("music.lyricsReady", { provider: result.provider_name, model: result.model }));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const submitDisabled = busy !== null
     || !description.trim()
     || finiteOrNull(duration) === null
@@ -218,7 +268,7 @@ export function MusicStudio() {
     || (needsSource && (!sourceAudio || !rights));
 
   return (
-    <section className="music-studio">
+    <section className={"music-studio" + (embedded ? " workshop-embed" : "") + (instrumentalOnly ? " instrumental-only" : "")}>
       <div className="section-heading">
         <div><h2>{t("music.title")}</h2><p>{t("music.subtitle")}</p></div>
         <span className="badge local">{t("music.localBadge")}</span>
@@ -247,11 +297,13 @@ export function MusicStudio() {
           {engine?.log_tail?.length ? <details><summary>{t("music.engineLog")}</summary><pre>{engine.log_tail.join("\n")}</pre></details> : null}
         </div>
 
-        <div className="panel">
+        <div className="panel music-compose-panel">
           <h2>{t("music.composeTitle")}</h2>
           <p>{t("music.composeHint")}</p>
           <div className="settings-grid">
-            <label>{t("music.kindLabel")}<Select value={kind} onChange={(value) => { setKind(value); setNotice(null); }} options={kindOptions} /></label>
+            {instrumentalOnly
+              ? <div className="workshop-kind-summary"><span className="badge local">{t("music.instrumentalOnlyBadge")}</span><strong>{t("music.instrumentalOnlyTitle")}</strong></div>
+              : <label>{t("music.kindLabel")}<Select value={kind} onChange={(value) => { setKind(value); setNotice(null); }} options={kindOptions} /></label>}
             <label>{t("music.durationLabel")}<input type="number" min={10} max={300} step={1} value={duration} onChange={(event) => setDuration(event.target.value)} /></label>
           </div>
           {needsSource ? (
@@ -261,28 +313,39 @@ export function MusicStudio() {
               <label className="music-check"><input type="checkbox" checked={rights} onChange={(event) => setRights(event.target.checked)} /><span>{t("music.rights")}</span></label>
             </div>
           ) : null}
-          <label className="music-field">{t("music.descriptionLabel")}<textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} placeholder={t("music.descriptionPlaceholder")} /></label>
-          {showsLyrics ? <label className="music-field">{t("music.lyricsLabel")}<textarea rows={4} value={lyrics} onChange={(event) => setLyrics(event.target.value)} placeholder={t("music.lyricsPlaceholder")} /></label> : null}
+          <label className="music-field">{t(instrumentalOnly ? "music.instrumentalOnlyDescriptionLabel" : "music.descriptionLabel")}<textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} placeholder={t(instrumentalOnly ? "music.instrumentalOnlyPlaceholder" : "music.descriptionPlaceholder")} /></label>
+          {showsLyrics ? (
+            <div className="music-field">
+              <div className="music-field-head">
+                <label htmlFor="music-lyrics">{t("music.lyricsLabel")}</label>
+                <div className="lyrics-actions">
+                  <button type="button" className="secondary" onClick={() => void generateLyrics(false)} disabled={busy !== null || (!description.trim() && !lyrics.trim())}>{busy === "lyrics" ? t("music.lyricsGenerating") : t("music.lyricsGenerate")}</button>
+                  <button type="button" className="secondary" onClick={() => void generateLyrics(true)} disabled={busy !== null || !lyrics.trim()}>{t("music.lyricsImprove")}</button>
+                </div>
+              </div>
+              <textarea id="music-lyrics" rows={4} value={lyrics} onChange={(event) => setLyrics(event.target.value)} placeholder={t("music.lyricsPlaceholder")} />
+            </div>
+          ) : null}
           <details className="music-advanced">
             <summary>{t("music.advanced")}</summary>
             <div className="settings-grid">
               <label>{t("music.languageLabel")}<input value={language} onChange={(event) => setLanguage(event.target.value)} placeholder="en" /></label>
               <label>{t("music.seedLabel")}<input type="number" min={0} max={4294967295} value={seed} onChange={(event) => setSeed(event.target.value)} placeholder={t("music.seedPlaceholder")} /></label>
               <label>{t("music.stepsLabel")}<input type="number" min={1} max={20} value={steps} onChange={(event) => setSteps(event.target.value)} /></label>
-              {kind === "cover" ? <label>{t("music.coverStrengthLabel")}<input type="number" min={0} max={1} step={0.05} value={coverStrength} onChange={(event) => setCoverStrength(event.target.value)} /></label> : null}
-              {kind === "repaint" || kind === "continue" ? <label>{t("music.repaintStartLabel")}<input type="number" min={0} step={0.5} value={repaintStart} onChange={(event) => setRepaintStart(event.target.value)} /></label> : null}
-              {kind === "repaint" ? <label>{t("music.repaintEndLabel")}<input type="number" min={-1} step={0.5} value={repaintEnd} onChange={(event) => setRepaintEnd(event.target.value)} /></label> : null}
+              {effectiveKind === "cover" ? <label>{t("music.coverStrengthLabel")}<input type="number" min={0} max={1} step={0.05} value={coverStrength} onChange={(event) => setCoverStrength(event.target.value)} /></label> : null}
+              {effectiveKind === "repaint" || effectiveKind === "continue" ? <label>{t("music.repaintStartLabel")}<input type="number" min={0} step={0.5} value={repaintStart} onChange={(event) => setRepaintStart(event.target.value)} /></label> : null}
+              {effectiveKind === "repaint" ? <label>{t("music.repaintEndLabel")}<input type="number" min={-1} step={0.5} value={repaintEnd} onChange={(event) => setRepaintEnd(event.target.value)} /></label> : null}
             </div>
             <p className="music-hint">{t(needsSource ? "music.rightsHint" : "music.simpleHint")}</p>
           </details>
           <div className="form-actions">
-            <button type="button" className="primary" onClick={() => void submit()} disabled={submitDisabled}>{busy === "enqueue" ? t("music.submitting") : t("music.submit")}</button>
+            <button type="button" className="primary" onClick={() => void submit()} disabled={submitDisabled}>{busy === "enqueue" ? t("music.submitting") : t(instrumentalOnly ? "music.instrumentalOnlySubmit" : "music.submit")}</button>
           </div>
-          <p className="music-note">{t("music.vocalUnsupported")}</p>
+          <p className="music-note">{t(instrumentalOnly ? "music.instrumentalOnlyHint" : "music.vocalUnsupported")}</p>
         </div>
       </div>
 
-      <div className="panel">
+      <div className="panel music-history-panel">
         <div className="section-heading">
           <div><h2>{t("music.historyTitle")}</h2><p>{t("music.historyHint")}</p></div>
           <span className="badge">{t("music.jobCount", { count: overview?.jobs.length ?? 0 })}</span>

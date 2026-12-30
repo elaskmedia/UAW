@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 export type IconName =
   | "chat" | "models" | "settings" | "tools" | "documents"
   | "monitor" | "setup" | "support" | "info" | "help" | "sun" | "moon" | "language"
-  | "file" | "folder" | "backup" | "export" | "import" | "lock" | "music" | "video";
+  | "file" | "folder" | "backup" | "export" | "import" | "lock" | "music" | "video"
+  | "workshop" | "image" | "audio" | "history";
 
 const paths: Record<IconName, ReactNode> = {
   chat: <><path d="M5 5.5h14v10H9l-4 3v-13Z"/><path d="M8.5 9.5h7M8.5 12.5h4"/></>,
@@ -27,6 +28,10 @@ const paths: Record<IconName, ReactNode> = {
   lock: <><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10M12 14v2.5"/></>,
   music: <><path d="M9 18V6l10-2v12"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="16" r="2"/></>,
   video: <><rect x="3.5" y="6" width="13" height="12" rx="2"/><path d="m16.5 10 4-2v8l-4-2z"/></>,
+  workshop: <><path d="M3.5 9.5 12 4l8.5 5.5v8A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5z"/><path d="M8 4.5h8v4H8zM3.5 10h17M10 12.5h4"/></>,
+  image: <><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m5 17 4.5-4.5 3.5 3.5 2.5-2.5L20 17.5"/></>,
+  audio: <><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 10v4"/></>,
+  history: <><path d="M4.5 8.5A8 8 0 1 1 4 15"/><path d="M4.5 4.5v4h4M12 8v4l2.7 1.6"/></>,
 };
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {

@@ -54,8 +54,9 @@ use uaw_core::ollama_models::{
 };
 use uaw_core::ollama_setup::{ensure_ollama, is_listening, OllamaEnsure};
 use uaw_core::p1::{
-    ConversationView, CreateConversationInput, GenerationSettings, MessageView, P1Service,
-    ProviderView, SaveProviderInput, SendMessageInput, SendMessageResult,
+    ConversationView, CreateConversationInput, GenerateTextInput, GenerateTextResult,
+    GenerationSettings, MessageView, P1Service, ProviderView, SaveProviderInput, SendMessageInput,
+    SendMessageResult,
 };
 use uaw_core::pc_control::{
     PcActionInput, PcActionResult, PcControlService, PcOpenSessionInput, PcOverview, PcSessionView,
@@ -648,6 +649,17 @@ fn p1_save_generation_settings(
 #[tauri::command]
 fn p1_cancel(state: State<'_, DesktopState>, conversation_id: i64) -> bool {
     state.p1.cancel(conversation_id)
+}
+
+#[tauri::command]
+async fn p1_generate_text(
+    state: State<'_, DesktopState>,
+    input: GenerateTextInput,
+) -> Result<GenerateTextResult, String> {
+    let service = Arc::clone(&state.p1);
+    tauri::async_runtime::spawn_blocking(move || service.generate_text(input))
+        .await
+        .map_err(|error| format!("text generation worker failed: {error}"))?
 }
 
 #[tauri::command]
@@ -1413,6 +1425,76 @@ async fn p5_comfy_job_collect(
         .map_err(|error| error.to_string())?
 }
 
+const MAX_COMFY_PREVIEW_BYTES: u64 = 32 * 1024 * 1024;
+
+#[tauri::command]
+async fn p5_comfy_preview(
+    state: State<'_, DesktopState>,
+    relative_path: String,
+) -> Result<String, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        comfy_preview_data_url(&storage_root, &relative_path)
+    })
+    .await
+    .map_err(|error| format!("preview worker failed: {error}"))?
+}
+
+fn comfy_preview_data_url(storage_root: &Path, relative_path: &str) -> Result<String, String> {
+    let normalized = relative_path.replace('\\', "/");
+    if !normalized.starts_with("media/comfy/") {
+        return Err("preview is available only for ComfyUI outputs".to_owned());
+    }
+    let extension = Path::new(&normalized)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mime = match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => return Err("unsupported preview image format".to_owned()),
+    };
+    let storage =
+        uaw_core::security::StorageRoot::create(storage_root).map_err(|error| error.to_string())?;
+    let path = storage
+        .resolve_for_read(Path::new(&normalized))
+        .map_err(|error| error.to_string())?;
+    let metadata = std::fs::metadata(&path).map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("preview path is not a file".to_owned());
+    }
+    if metadata.len() > MAX_COMFY_PREVIEW_BYTES {
+        return Err("preview image is larger than 32 MB".to_owned());
+    }
+    let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+    Ok(format!("data:{mime};base64,{}", encode_base64(&bytes)))
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let first = chunk[0];
+        let second = chunk.get(1).copied().unwrap_or(0);
+        let third = chunk.get(2).copied().unwrap_or(0);
+        encoded.push(TABLE[(first >> 2) as usize] as char);
+        encoded.push(TABLE[(((first & 0b11) << 4) | (second >> 4)) as usize] as char);
+        encoded.push(if chunk.len() > 1 {
+            TABLE[(((second & 0b1111) << 2) | (third >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        encoded.push(if chunk.len() > 2 {
+            TABLE[(third & 0b11_1111) as usize] as char
+        } else {
+            '='
+        });
+    }
+    encoded
+}
+
 #[tauri::command]
 async fn p9_blender_convert(
     state: State<'_, DesktopState>,
@@ -1942,6 +2024,7 @@ pub fn run() {
             p1_save_generation_settings,
             p1_cancel,
             p1_send_message,
+            p1_generate_text,
             p2_list_tools,
             p2_permission_mode,
             p2_set_permission_mode,
@@ -1994,6 +2077,7 @@ pub fn run() {
             p5_comfy_job_cancel,
             p5_comfy_job_retry,
             p5_comfy_job_collect,
+            p5_comfy_preview,
             p5_components_catalog,
             p5_component_states,
             p5_component_install,

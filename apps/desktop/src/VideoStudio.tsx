@@ -140,7 +140,7 @@ function probeDuration(probe: VideoProbe | undefined): string {
   return Number.isFinite(duration) && duration > 0 ? duration.toFixed(2) + " с" : "—";
 }
 
-export function VideoStudio() {
+export function VideoStudio({ embedded = false }: { embedded?: boolean } = {}) {
   const { t } = useI18n();
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [inputs, setInputs] = useState<VideoImageInput[]>([]);
@@ -301,7 +301,7 @@ export function VideoStudio() {
     || (kind === "image_to_video" && !sourceImage);
 
   return (
-    <section className="music-studio video-studio">
+    <section className={"music-studio video-studio" + (embedded ? " workshop-embed" : "")}>
       <div className="section-heading">
         <div><h2>{t("video.title")}</h2><p>{t("video.subtitle")}</p></div>
         <span className="badge local">{t("video.localBadge")}</span>
@@ -359,7 +359,7 @@ export function VideoStudio() {
         </div>
       </div>
 
-      <div className="panel">
+      <div className="panel video-compose-panel">
         <h2>{t("video.composeTitle")}</h2>
         <p>{t("video.composeHint")}</p>
         <div className="settings-grid">
@@ -388,7 +388,7 @@ export function VideoStudio() {
         </div>
       </div>
 
-      <div className="panel">
+      <div className="panel video-history-panel">
         <div className="music-heading-row">
           <div><h2>{t("video.historyTitle")}</h2><p>{t("video.historyHint")}</p></div>
           <span className="music-job-id">{data?.overview.jobs.length ?? 0}</span>

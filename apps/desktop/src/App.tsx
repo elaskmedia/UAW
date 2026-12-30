@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { APP_INFO, SUPPORT } from "./branding";
 import { BrandMark, SplashScreen, type SplashPhase } from "./BrandAnimation";
 import { HelpGuide } from "./HelpGuide";
@@ -19,6 +19,7 @@ import { ResponseStyleControl } from "./ResponseStyleControl";
 import { PcControl } from "./PcControl";
 import { MusicStudio } from "./MusicStudio";
 import { VideoStudio } from "./VideoStudio";
+import { Workshop } from "./Workshop";
 import { playNotificationSound, type NotificationTone } from "./notifications";
 import { useDialogFocus } from "./useDialogFocus";
 import uawLogo from "./assets/uaw-logo.png";
@@ -84,7 +85,13 @@ type Message = {
 
 type GenerationSettings = { temperature: number; max_tokens: number };
 type Attachment = { name: string; text: string };
-type View = "chat" | "providers" | "settings" | "tools" | "documents" | "setup" | "monitor" | "pc" | "music" | "video";
+type View = "chat" | "providers" | "settings" | "workshop" | "tools" | "documents" | "setup" | "monitor" | "pc" | "music" | "video";
+
+function isWinterSeason(now = new Date()): boolean {
+  const month = now.getMonth();
+  const date = now.getDate();
+  return month === 11 || month === 0 || (month === 1 && date === 1);
+}
 
 type ToolView = { name: string; description: string; permission: string };
 type ToolPermissionMode = "read_only" | "confirm" | "auto_project";
@@ -372,6 +379,7 @@ function App() {
     : permission === "deny" ? t("permissions.badge.deny") : t("permissions.badge.confirm");
   const [view, setView] = useState<View>("chat");
   const [theme, setTheme] = useState(() => localStorage.getItem("uaw-theme") ?? "dark");
+  const [winterSeason, setWinterSeason] = useState(() => isWinterSeason());
   const [providers, setProviders] = useState<Provider[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -650,6 +658,23 @@ function App() {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("uaw-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    const updateSeason = () => setWinterSeason(isWinterSeason());
+    updateSeason();
+    const timer = window.setInterval(updateSeason, 60_000);
+    window.addEventListener("focus", updateSeason);
+    document.addEventListener("visibilitychange", updateSeason);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", updateSeason);
+      document.removeEventListener("visibilitychange", updateSeason);
+    };
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.season = winterSeason ? "winter" : "none";
+  }, [winterSeason]);
 
   useEffect(() => {
     let disposed = false;
@@ -2365,6 +2390,7 @@ function App() {
         ) : <div className="sidebar-spacer" />}
         <nav className="sidebar-nav">
           <button className={view === "chat" ? "active" : ""} onClick={() => setView("chat")}><Icon name="chat" />{t("nav.chat")}</button>
+          <button className={view === "workshop" ? "active" : ""} onClick={() => setView("workshop")}><Icon name="workshop" />{t("nav.workshop")}</button>
           <button className={view === "providers" ? "active" : ""} onClick={() => setView("providers")}><Icon name="models" />{t("nav.providers")}</button>
           <button className={view === "settings" ? "active" : ""} onClick={() => setView("settings")}><Icon name="settings" />{t("nav.settings")}</button>
           {advanced ? (
@@ -2389,7 +2415,7 @@ function App() {
               checked={advanced}
               onChange={(event) => {
                 setAdvanced(event.target.checked);
-                if (!event.target.checked && !["chat", "providers", "settings"].includes(view)) setView("chat");
+                if (!event.target.checked && !["chat", "workshop", "providers", "settings"].includes(view)) setView("chat");
               }}
             />
             <span className="slider-track" aria-hidden="true"><span className="slider-thumb" /></span>
@@ -2399,8 +2425,21 @@ function App() {
       </aside>
 
       <section className="workspace">
+        {winterSeason ? (
+          <div className="winter-garland" aria-hidden="true">
+            {Array.from({ length: 18 }, (_, index) => (
+              <span
+                key={index}
+                style={{
+                  "--bulb-delay": `${(index % 6) * 0.24}s`,
+                  "--bulb-drop": `${5 + ((index * 7) % 11)}px`,
+                } as CSSProperties}
+              />
+            ))}
+          </div>
+        ) : null}
         <header className="topbar">
-          <div><span className="topbar-label">{t("top.workspace")}</span><h1>{view === "pc" ? t("nav.pc") : view === "music" ? t("nav.music") : view === "video" ? t("nav.video") : view === "chat" ? (!hasEnabledProvider ? t("view.connectAI") : active?.title ?? t("view.newDialog")) : view === "providers" ? t("view.providers") : view === "tools" ? t("view.tools") : view === "documents" ? t("view.documents") : view === "setup" ? t("view.setup") : view === "monitor" ? t("view.monitor") : t("view.settings")}</h1></div>
+          <div><span className="topbar-label">{t("top.workspace")}</span><h1>{view === "workshop" ? t("workshop.title") : view === "pc" ? t("nav.pc") : view === "music" ? t("nav.music") : view === "video" ? t("nav.video") : view === "chat" ? (!hasEnabledProvider ? t("view.connectAI") : active?.title ?? t("view.newDialog")) : view === "providers" ? t("view.providers") : view === "tools" ? t("view.tools") : view === "documents" ? t("view.documents") : view === "setup" ? t("view.setup") : view === "monitor" ? t("view.monitor") : t("view.settings")}</h1></div>
           <div className="top-actions">
             {active ? <span className={`badge ${active.mode}`}>{active.mode === "local" ? "LOCAL ONLY" : "CLOUD"}</span> : null}
             {advanced ? (
@@ -2801,7 +2840,7 @@ function App() {
           </div>
         ) : null}
 
-        {view === "pc" ? <div className="page-scroll"><PcControl /></div> : view === "music" ? <div className="page-scroll"><MusicStudio /></div> : view === "video" ? <div className="page-scroll"><VideoStudio /></div> : view === "tools" ? (
+        {view === "workshop" ? <div className="page-scroll workshop-page"><Workshop seasonal={winterSeason} onOpenSetup={() => setView("setup")} /></div> : view === "pc" ? <div className="page-scroll"><PcControl /></div> : view === "music" ? <div className="page-scroll"><MusicStudio /></div> : view === "video" ? <div className="page-scroll"><VideoStudio /></div> : view === "tools" ? (
           <div className="page-scroll">
             <div className="section-heading"><div><h2>{t("tools.title")}</h2><p>{t("tools.subtitle")}</p></div></div>
             <div className="provider-grid">
