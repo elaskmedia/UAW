@@ -21,6 +21,7 @@ pub mod offline_packs;
 pub mod ollama_models;
 pub mod ollama_setup;
 pub mod p1;
+pub mod pc_control;
 pub mod process;
 pub mod runtime;
 pub mod secrets;

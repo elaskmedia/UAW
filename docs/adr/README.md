@@ -32,3 +32,5 @@
 - [ADR-030](ADR-030-stage-three-stability.md) — фоновое восстановление задач, версии документов, сохраняемая очередь ComfyUI, график GPU и ограниченная автоочистка.
 - [ADR-031](ADR-031-real-first-run-verification.md) — готовность Ollama по HTTP API, запуск через CLI, повторы загрузки модели, проверка свободного места и реальные smoke-тесты.
 - [ADR-032](ADR-032-signed-catalog-and-update-checks.md) — подписанный каталог ECDSA P-256, канонический JSON, защита от отката, фоновая проверка и ручная установка обновлений.
+- [ADR-033](ADR-033-setup-center-images-and-offline-distribution.md) — базовый профиль Setup Center, локальные модели изображений и подписанный офлайн-комплект.
+- [ADR-034](ADR-034-pc-control-adapters-and-policy.md) — P6: Playwright и Windows UI Automation, allowlist, подтверждения, журнал и проверка результата.

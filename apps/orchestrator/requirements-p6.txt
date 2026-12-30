@@ -1,0 +1,6 @@
+playwright==1.66.1
+greenlet==3.5.6
+pywinauto==0.6.9
+comtypes==1.5.1
+pywin32==312
+six==1.17.0

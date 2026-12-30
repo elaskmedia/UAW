@@ -53,6 +53,9 @@ use uaw_core::p1::{
     ConversationView, CreateConversationInput, GenerationSettings, MessageView, P1Service,
     ProviderView, SaveProviderInput, SendMessageInput, SendMessageResult,
 };
+use uaw_core::pc_control::{
+    PcActionInput, PcActionResult, PcControlService, PcOpenSessionInput, PcOverview, PcSessionView,
+};
 use uaw_core::setup_center::{
     build_setup_plan, health_checks as setup_health_checks, run_setup_plan, SetupHealthCheck,
     SetupPlan, SetupProgress,
@@ -186,6 +189,7 @@ struct DesktopState {
     image_downloads: Arc<OfflinePackRegistry>,
     setup_runs: Arc<OfflinePackRegistry>,
     catalog_check_lock: Arc<Mutex<()>>,
+    pc_control: Arc<PcControlService>,
 }
 
 fn desktop_storage_root(state: &DesktopState) -> Result<std::path::PathBuf, String> {
@@ -1457,6 +1461,102 @@ async fn p1_send_message(
     result
 }
 
+#[tauri::command]
+fn p6_overview(state: State<'_, DesktopState>) -> Result<PcOverview, String> {
+    state.pc_control.overview()
+}
+
+#[tauri::command]
+fn p6_add_domain(state: State<'_, DesktopState>, value: String) -> Result<String, String> {
+    state.pc_control.add_domain(&value)
+}
+
+#[tauri::command]
+fn p6_remove_domain(state: State<'_, DesktopState>, value: String) -> Result<(), String> {
+    state.pc_control.remove_domain(&value)
+}
+
+#[tauri::command]
+fn p6_add_app(state: State<'_, DesktopState>, value: String) -> Result<String, String> {
+    state.pc_control.add_app(&value)
+}
+
+#[tauri::command]
+fn p6_remove_app(state: State<'_, DesktopState>, value: String) -> Result<(), String> {
+    state.pc_control.remove_app(&value)
+}
+
+#[tauri::command]
+async fn p6_open_session(
+    state: State<'_, DesktopState>,
+    input: PcOpenSessionInput,
+) -> Result<PcSessionView, String> {
+    let service = Arc::clone(&state.pc_control);
+    tauri::async_runtime::spawn_blocking(move || service.open_session(input))
+        .await
+        .map_err(|error| format!("P6 session worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p6_observe(
+    state: State<'_, DesktopState>,
+    session_id: i64,
+) -> Result<serde_json::Value, String> {
+    let service = Arc::clone(&state.pc_control);
+    tauri::async_runtime::spawn_blocking(move || service.observe(session_id))
+        .await
+        .map_err(|error| format!("P6 observe worker failed: {error}"))?
+}
+
+#[tauri::command]
+fn p6_propose_action(
+    state: State<'_, DesktopState>,
+    input: PcActionInput,
+) -> Result<PcActionResult, String> {
+    state.pc_control.propose_action(input)
+}
+
+#[tauri::command]
+async fn p6_confirm_action(
+    state: State<'_, DesktopState>,
+    approval_id: String,
+    approve: bool,
+) -> Result<PcActionResult, String> {
+    let service = Arc::clone(&state.pc_control);
+    tauri::async_runtime::spawn_blocking(move || service.confirm_action(&approval_id, approve))
+        .await
+        .map_err(|error| format!("P6 approval worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p6_wait_text(
+    state: State<'_, DesktopState>,
+    session_id: i64,
+    text: String,
+    timeout_ms: u64,
+) -> Result<serde_json::Value, String> {
+    let service = Arc::clone(&state.pc_control);
+    tauri::async_runtime::spawn_blocking(move || service.wait_text(session_id, &text, timeout_ms))
+        .await
+        .map_err(|error| format!("P6 wait worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p6_close_session(state: State<'_, DesktopState>, session_id: i64) -> Result<(), String> {
+    let service = Arc::clone(&state.pc_control);
+    tauri::async_runtime::spawn_blocking(move || service.close_session(session_id))
+        .await
+        .map_err(|error| format!("P6 close worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p6_panic_stop(state: State<'_, DesktopState>) -> Result<usize, String> {
+    let service = Arc::clone(&state.pc_control);
+    tauri::async_runtime::spawn_blocking(move || service.panic_stop())
+        .await
+        .map_err(|error| format!("P6 stop worker failed: {error}"))?
+}
+
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1471,6 +1571,9 @@ pub fn run() {
             );
             let tools = Arc::new(ToolGateway::open(application.storage_root()).map_err(
                 |error| std::io::Error::other(format!("cannot open tool gateway: {error}")),
+            )?);
+            let pc_control = Arc::new(PcControlService::open(application.storage_root()).map_err(
+                |error| std::io::Error::other(format!("cannot open P6 control service: {error}")),
             )?);
             let documents = DocumentService::open(application.storage_root()).map_err(|error| {
                 std::io::Error::other(format!("cannot open document service: {error}"))
@@ -1539,6 +1642,7 @@ pub fn run() {
                 image_downloads: Arc::new(OfflinePackRegistry::default()),
                 setup_runs: Arc::new(OfflinePackRegistry::default()),
                 catalog_check_lock,
+                pc_control,
             });
             recovery_agent.recover_in_background();
             std::thread::Builder::new()
@@ -1688,7 +1792,19 @@ pub fn run() {
             offline_pack_cancel,
             p10_verify_distribution,
             p9_blender_convert,
-            p9_freecad_step
+            p9_freecad_step,
+            p6_overview,
+            p6_add_domain,
+            p6_remove_domain,
+            p6_add_app,
+            p6_remove_app,
+            p6_open_session,
+            p6_observe,
+            p6_propose_action,
+            p6_confirm_action,
+            p6_wait_text,
+            p6_close_session,
+            p6_panic_stop,
         ]);
     let app = builder
         .build(tauri::generate_context!())

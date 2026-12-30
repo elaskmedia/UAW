@@ -288,6 +288,38 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .audit-list > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-soft); font-size: 12px; }
 .audit-list span { color: var(--muted); }
 
+/* P6 — PC control uses opaque content surfaces even in the glass UI. */
+.pc-control .panel h3 { margin: 18px 0 4px; font-size: 14px; }
+.pc-control .panel h2 { margin-bottom: 4px; }
+.pc-control .panel > p, .pc-hint { color: var(--muted); }
+.pc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
+.pc-inline { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
+.pc-inline input { min-width: 0; flex: 1; }
+.pc-allowlist { display: flex; flex-wrap: wrap; gap: 7px; min-height: 30px; }
+.pc-allowlist .badge { display: inline-flex; align-items: center; gap: 5px; padding-inline-end: 4px; }
+.pc-allowlist button { min-height: 24px; width: 24px; padding: 0; border: 0; border-radius: var(--radius-pill); background: transparent; color: inherit; }
+.pc-sessions { display: grid; gap: 7px; max-height: 230px; overflow: auto; margin-top: 12px; }
+.pc-session { display: grid; gap: 2px; width: 100%; padding: 9px 11px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-content); color: var(--text); text-align: start; }
+.pc-session.active { border-color: var(--accent); background: var(--accent-soft); }
+.pc-session span, .pc-session em { color: var(--muted); font-size: 12px; font-style: normal; }
+.pc-session strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-observation { display: grid; gap: 12px; margin-top: 12px; }
+.pc-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; color: var(--text-soft); }
+.pc-elements { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; max-height: 280px; overflow: auto; padding: 2px; }
+.pc-elements button { display: grid; gap: 2px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-content); color: var(--text); text-align: start; }
+.pc-elements button.active { border-color: var(--accent); box-shadow: var(--focus-ring); }
+.pc-elements button span { color: var(--muted); font-size: 12px; }
+.pc-elements button strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-control details { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-content); }
+.pc-control summary { cursor: pointer; padding: 10px 12px; color: var(--text-soft); }
+.pc-control pre { max-height: 220px; margin: 0; padding: 0 12px 12px; overflow: auto; white-space: pre-wrap; color: var(--text-soft); }
+.pc-empty { padding: 18px 0 6px; }
+.pc-result { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-content); }
+.pc-result.completed { border-color: color-mix(in srgb, var(--success) 45%, transparent); }
+.pc-result.unverified, .pc-result.manual_control_detected, .pc-result.blocked_redirect, .pc-result.timeout { border-color: color-mix(in srgb, var(--warning) 45%, transparent); }
+.pc-result.denied, .pc-result.rejected, .pc-result.failed { border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+@media (max-width: 850px) { .pc-grid { grid-template-columns: 1fr; } }
+
 /* Durable tasks, document history and image queue */
 .task-empty, .queue-empty { margin: 12px 0 0; padding: 18px; border: 1px dashed var(--border-strong); border-radius: 13px; text-align: center; color: var(--muted); font-size: 12px; }
 .task-list, .comfy-job-list { display: grid; gap: 8px; margin-top: 12px; }

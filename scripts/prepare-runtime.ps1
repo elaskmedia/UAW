@@ -66,6 +66,28 @@ $pthContent = Get-Content -LiteralPath $pthFile.FullName
 if ($pthContent -notcontains "..\orchestrator") {
   Add-Content -LiteralPath $pthFile.FullName -Value "..\orchestrator" -Encoding ascii
 }
+$requirements = Join-Path $projectRoot "apps\orchestrator\requirements-p6.txt"
+$sitePackages = Join-Path $pythonDirectory "Lib\site-packages"
+$bootstrapPython = Join-Path $projectRoot ".venv\Scripts\python.exe"
+if (-not (Test-Path -LiteralPath $bootstrapPython)) {
+  $pythonCommand = Get-Command python -ErrorAction SilentlyContinue
+  if (-not $pythonCommand) { throw "Python 3.13 is required to prepare P6 adapter dependencies" }
+  $bootstrapPython = $pythonCommand.Source
+}
+$bootstrapVersion = (& $bootstrapPython -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')").Trim()
+if ($LASTEXITCODE -ne 0 -or $bootstrapVersion -ne "3.13") {
+  throw "Python 3.13 is required for P6 wheels; found $bootstrapVersion"
+}
+New-Item -ItemType Directory -Force -Path $sitePackages | Out-Null
+Write-Host "Installing pinned P6 adapters into the runtime bundle..."
+& $bootstrapPython -m pip install --disable-pip-version-check --no-compile --no-deps --only-binary=:all: --target $sitePackages -r $requirements
+if ($LASTEXITCODE -ne 0) { throw "P6 adapter dependency installation failed with exit code $LASTEXITCODE" }
+if ($pthContent -notcontains "Lib\site-packages") {
+  Add-Content -LiteralPath $pthFile.FullName -Value "Lib\site-packages" -Encoding ascii
+}
+if ($pthContent -notcontains "import site") {
+  Add-Content -LiteralPath $pthFile.FullName -Value "import site" -Encoding ascii
+}
 
 Write-Host "Runtime bundle prepared: $outputRoot"
 Get-ChildItem -LiteralPath $outputRoot -Recurse -File | Measure-Object Length -Sum | ForEach-Object {

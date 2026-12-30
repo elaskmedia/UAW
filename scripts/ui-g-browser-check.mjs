@@ -123,12 +123,13 @@ const mockSource = `
   const jobs = [
     { id: 31, label: "Векторный постер", status: "running", prompt_id: "mock-prompt", outputs: null, error: null, attempts: 1, created_at_unix_ms: now - 3000, started_at_unix_ms: now - 2500, finished_at_unix_ms: null, updated_at_unix_ms: now - 300 },
   ];
+  const p6 = { permission_mode: "confirm", domains: ["127.0.0.1"], apps: ["notepad.exe"], sessions: [{ id: 1, kind: "browser", target: "http://127.0.0.1:43123/", status: "active", summary: "http://127.0.0.1:43123/", created_at_unix_ms: now - 2000, updated_at_unix_ms: now - 500 }], audit: [{ id: 1, session_id: 1, action: "observe", target: null, status: "completed", detail: null, created_at_unix_ms: now - 400 }], pending_count: 0 };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback() { return 1; },
     unregisterCallback() {},
     convertFileSrc(value) { return value; },
-    async invoke(command) {
+    async invoke(command, args) {
       switch (command) {
         case "p1_list_providers": return providers;
         case "p1_list_conversations": return conversations;
@@ -143,6 +144,15 @@ const mockSource = `
         case "p5_comfy_capability": return null;
         case "p4_comfy_engine_status": return null;
         case "backup_take_notice": return null;
+        case "p6_overview": return p6;
+        case "p6_observe": return { kind: "browser", summary: { url: "http://127.0.0.1:43123/", title: "UAW P6 Local" }, text: "UAW control smoke", elements: [{ ref: "e1", role: "button", name: "Run local action", value: "", enabled: true }], fingerprint: "mock" };
+        case "p6_propose_action": return { status: "confirmation_required", approval_id: "p6-mock", message: "Нажать элемент e1 в сессии 1", result: null };
+        case "p6_confirm_action": p6.audit.unshift({ id: 2, session_id: 1, action: "click", target: "e1", status: args?.approve ? "completed" : "rejected", detail: null, created_at_unix_ms: now }); return { status: args?.approve ? "completed" : "rejected", approval_id: null, message: args?.approve ? "Действие выполнено и проверено" : "Операция отклонена пользователем", result: { verified: true } };
+        case "p6_close_session": p6.sessions[0].status = "closed"; return null;
+        case "p6_add_domain": if (!p6.domains.includes(args.value)) p6.domains.push(args.value); return args.value;
+        case "p6_remove_domain": p6.domains = p6.domains.filter((value) => value !== args.value); return null;
+        case "p6_add_app": if (!p6.apps.includes(args.value)) p6.apps.push(args.value); return args.value;
+        case "p6_remove_app": p6.apps = p6.apps.filter((value) => value !== args.value); return null;
         default: return [];
       }
     },
@@ -309,6 +319,22 @@ try {
     }
     if (locale === "ur") check(layout.dir === "rtl", "Urdu locale did not switch the document to RTL.");
   }
+
+  await viewport(1366, 768);
+  await setStorage({ "uaw-locale": "ru", "uaw-theme": "dark", "uaw-advanced": "1" });
+  await reload();
+  await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.includes('Управление ПК'))?.click()");
+  await waitFor("Boolean(document.querySelector('.pc-control'))");
+  const pcLayout = await inspectLayout();
+  check(pcLayout.documentWidth <= 1366 && pcLayout.overflow.length === 0 && pcLayout.clipped.length === 0, "P6 control screen overflows: " + JSON.stringify(pcLayout));
+  await evaluate("Array.from(document.querySelectorAll('.pc-control button')).find((button) => button.textContent?.trim() === 'Наблюдать')?.click()");
+  await waitFor("Boolean(document.querySelector('.pc-elements button'))", 5000);
+  await evaluate("Array.from(document.querySelectorAll('.pc-control button')).find((button) => button.textContent?.trim() === 'Запросить подтверждение')?.click()");
+  await waitFor("Boolean(document.querySelector('.confirm-box'))", 5000);
+  await evaluate("document.querySelector('.confirm-box .primary')?.click()");
+  await waitFor("Boolean(document.querySelector('.pc-result.completed'))", 5000);
+  check(await evaluate("document.querySelector('.pc-result.completed')?.textContent?.includes('Действие выполнено и проверено')"), "P6 confirmation flow did not show a verified result.");
+  await capture("ui-g-p6-control");
 
   await viewport(1366, 768);
   await setStorage({ "uaw-locale": "ru", "uaw-theme": "light", "uaw-advanced": "0" });
