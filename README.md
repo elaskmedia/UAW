@@ -123,6 +123,7 @@ cargo test --workspace
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — архитектура процессов и модулей.
 - [`docs/REPOSITORY_PLAN.md`](docs/REPOSITORY_PLAN.md) — структура монорепозитория, зоны ответственности и CI.
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) — MVP и этапы разработки.
+- [`docs/STAGE_HANDOFF.md`](docs/STAGE_HANDOFF.md) — точка продолжения, лимит текущего этапа и шаблон передачи между рабочими сессиями.
 - [`docs/research/OPEN_SOURCE_ECOSYSTEM_AND_SMOOTH_UI.md`](docs/research/OPEN_SOURCE_ECOSYSTEM_AND_SMOOTH_UI.md) — исследование открытых компонентов P6–P9, похожих продуктов и визуального направления Smooth.
 - [`docs/INSTALLER.md`](docs/INSTALLER.md) — онлайн-установка и автономные пакеты.
 - [`docs/SECURITY.md`](docs/SECURITY.md) — границы доверия, разрешения и проверки безопасности.
