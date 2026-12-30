@@ -3,6 +3,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
     "publisher": "elask",
     "shortDescription": "Universal AI Workstation",
     "longDescription": "UAW — a free desktop workspace for local and cloud AI models, documents, tools and external engines.",

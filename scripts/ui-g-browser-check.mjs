@@ -158,6 +158,7 @@ const mockSource = `
   };
   const plateValidation = { kind: "parametric", units: "mm", vertices: 452, faces: 904, watertight: true, is_volume: true, degenerate_faces: 0, euler_number: 2, mesh_volume_mm3: 19452.79, brep_volume_mm3: 19452.8, extents_mm: [80, 50, 5], expected_extents_mm: [80, 50, 5], step_solids: 1, step_volume_mm3: 19452.8, step_valid: true, tolerance_mm: 0.15, volume_tolerance_ratio: 0.01 };
   let storageLocation = { active_root: "D:/UAW", program_dir: "D:/UAW", settings_file: "D:/UAW/config/uaw.json", manual_root: null, pending_root: "D:/UAW", source: "portable", legacy_root: null, restart_required: false, warning: null };
+  let appUpdateStatus = { schema_version: 1, current_version: "0.1.0", source_url: "https://github.com/elaskmedia/UAW/releases/latest/download/latest.json", checked_at_unix_ms: null, available_version: null, notes: null, last_error: null };
   const cad = {
     engines: [
       { id: "blender", name: "Blender", role: "Конвертация STL, OBJ и GLB в изолированном процессе", license: "GPL-3.0", required_version: "4.5.12", installed: true, compatible: true, version: "4.5.12", detail: "Blender 4.5.12 готов: конвертация выполняется в restricted-песочнице.", executable: "C:\\\\Users\\\\mock\\\\UAW\\\\engines\\\\blender\\\\blender.exe" },
@@ -196,6 +197,11 @@ const mockSource = `
         case "p5_image_model_catalog": return imageCatalog;
         case "p5_comfy_preview": return 'data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%20800%20600%22%3E%3Cdefs%3E%3ClinearGradient%20id=%22s%22%20x1=%220%22%20y1=%220%22%20x2=%220%22%20y2=%221%22%3E%3Cstop%20offset=%220%22%20stop-color=%22%2317233f%22/%3E%3Cstop%20offset=%22.6%22%20stop-color=%22%238a6079%22/%3E%3Cstop%20offset=%221%22%20stop-color=%22%23e8b87d%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect%20width=%22800%22%20height=%22600%22%20fill=%22url(%23s)%22/%3E%3Ccircle%20cx=%22620%22%20cy=%22130%22%20r=%2242%22%20fill=%22%23ffe8b4%22/%3E%3Cpath%20d=%22M0%20430%20170%20300l120%2090%20120-150%20190%20190%20100-80%20100%2080v170H0z%22%20fill=%22%23111a2d%22/%3E%3Cpath%20d=%22M260%20430h280v100H260z%22%20fill=%22%232a1c20%22/%3E%3Cpath%20d=%22M235%20435%20400%20320l165%20115z%22%20fill=%22%23d9c2b0%22/%3E%3Crect%20x=%22365%22%20y=%22470%22%20width=%2270%22%20height=%2260%22%20fill=%22%23f6c774%22/%3E%3C/svg%3E';
         case "p5_catalog_status": return { source_configured: false, source_url: null, active_source: "local", catalog_version: 0, generated_at: null, checked_at_unix_ms: null, last_error: null, updates: [] };
+        case "p10_app_update_status": return appUpdateStatus;
+        case "p10_app_update_check":
+          appUpdateStatus = { ...appUpdateStatus, checked_at_unix_ms: now, available_version: "0.2.0", notes: "Подписанное обновление с проверкой версии и безопасной установкой.", last_error: null };
+          return appUpdateStatus;
+        case "p10_app_update_install": return null;
         case "p5_comfy_capability": return null;
         case "p4_comfy_engine_status": return comfyEngine;
         case "backup_take_notice": return null;
@@ -506,6 +512,20 @@ try {
   const appearanceLayout = await inspectLayout();
   check(appearanceLayout.documentWidth <= 1366 && appearanceLayout.overflow.length === 0 && appearanceLayout.sidebarOverflowX <= 1, "Appearance settings panel overflows: " + JSON.stringify(appearanceLayout));
   await capture("ui-g-settings-light");
+
+  await setStorage({ "uaw-advanced": "1" });
+  await reload();
+  await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.includes('Настройки'))?.click()");
+  await waitFor("Boolean(document.querySelector('.update-panel .app-update-group'))");
+  check(await evaluate("Boolean(document.querySelector('.update-panel')?.textContent?.includes('Установленная версия: 0.1.0')) && Boolean(document.querySelector('.update-panel')?.textContent?.includes('Проверка ещё не выполнялась'))"), "P10 app update panel did not show the current version and idle state.");
+  await evaluate("Array.from(document.querySelectorAll('.app-update-group button')).find((button) => button.textContent?.includes('Проверить приложение'))?.click()");
+  await waitFor("Boolean(document.querySelector('.app-update-available'))");
+  check(await evaluate("document.querySelector('.app-update-available')?.textContent?.includes('Доступна версия 0.2.0') && document.querySelector('.app-update-available')?.textContent?.includes('Подписанное обновление') && Boolean(Array.from(document.querySelectorAll('.app-update-available button')).find((button) => button.textContent?.includes('Скачать и установить')))"), "P10 app update panel did not render the available release, notes and install action.");
+  const appUpdateLayout = await inspectLayout();
+  check(appUpdateLayout.documentWidth <= 1366 && appUpdateLayout.overflow.length === 0 && appUpdateLayout.sidebarOverflowX <= 1, "P10 app update panel overflows: " + JSON.stringify(appUpdateLayout));
+  await evaluate("document.querySelector('.update-panel')?.scrollIntoView({ block: 'start' })");
+  await delay(150);
+  await capture("ui-g-p10-app-update");
 
   await setStorage({ "uaw-theme": "dark" });
   await reload();

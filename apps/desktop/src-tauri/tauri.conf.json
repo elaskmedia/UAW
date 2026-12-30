@@ -25,6 +25,18 @@
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self'; script-src 'self'"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlDOEQ2Nzc0QzA5NzY3QTMKUldTalo1ZkFkR2VOblBlTXRPVGRrZGV5UmdOVVBNL1E5R01jVThIN0ZkVExrNkhlRXdHTFRFNUcK",
+      "endpoints": [
+        "https://github.com/elaskmedia/UAW/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      },
+      "requireSignedVersion": true
+    }
+  },
   "bundle": {
     "active": false,
     "targets": "all",

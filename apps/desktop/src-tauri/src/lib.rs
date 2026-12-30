@@ -1,3 +1,5 @@
+mod app_updates;
+
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::Path;
@@ -199,6 +201,7 @@ struct DesktopState {
     image_downloads: Arc<OfflinePackRegistry>,
     setup_runs: Arc<OfflinePackRegistry>,
     catalog_check_lock: Arc<Mutex<()>>,
+    app_update_busy: Arc<AtomicBool>,
     pc_control: Arc<PcControlService>,
     music: Arc<MusicService>,
     music_engine: Arc<MusicEngine>,
@@ -1183,6 +1186,51 @@ async fn p5_catalog_check(state: State<'_, DesktopState>) -> Result<CatalogCheck
 }
 
 #[tauri::command]
+fn p10_app_update_status(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<app_updates::AppUpdateStatus, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    Ok(app_updates::status(&app, &storage_root))
+}
+
+#[tauri::command]
+async fn p10_app_update_check(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<app_updates::AppUpdateStatus, String> {
+    if state.app_update_busy.load(Ordering::SeqCst) {
+        return Err("app-update-busy".to_owned());
+    }
+    let storage_root = desktop_storage_root(&state)?;
+    Ok(app_updates::check(&app, &storage_root).await)
+}
+
+#[tauri::command]
+async fn p10_app_update_install(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<(), String> {
+    if state
+        .app_update_busy
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("app-update-busy".to_owned());
+    }
+    let storage_root = match desktop_storage_root(&state) {
+        Ok(root) => root,
+        Err(error) => {
+            state.app_update_busy.store(false, Ordering::SeqCst);
+            return Err(error);
+        }
+    };
+    let result = app_updates::install(&app, &storage_root).await;
+    state.app_update_busy.store(false, Ordering::SeqCst);
+    result
+}
+
+#[tauri::command]
 fn p5_system_load(state: State<'_, DesktopState>) -> Result<SystemLoadSample, String> {
     let storage_root = state
         .core
@@ -1943,6 +1991,7 @@ async fn p8_video_export(state: State<'_, DesktopState>, id: i64) -> Result<Comf
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             configure_bundled_runtime(app.handle());
             let application = P0Application::start()
@@ -2050,6 +2099,7 @@ pub fn run() {
                 image_downloads: Arc::new(OfflinePackRegistry::default()),
                 setup_runs: Arc::new(OfflinePackRegistry::default()),
                 catalog_check_lock,
+                app_update_busy: Arc::new(AtomicBool::new(false)),
                 pc_control,
                 music,
                 music_engine,
@@ -2208,6 +2258,9 @@ pub fn run() {
             p5_image_generate,
             p5_catalog_status,
             p5_catalog_check,
+            p10_app_update_status,
+            p10_app_update_check,
+            p10_app_update_install,
             p5_system_load,
             backup_list,
             backup_create,

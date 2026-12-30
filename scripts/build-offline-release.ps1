@@ -16,7 +16,9 @@ param(
 $ErrorActionPreference = "Stop"
 $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $expectedPrefix = $projectRoot.TrimEnd('\') + '\'
-if (-not $OutputDirectory) { $OutputDirectory = Join-Path $projectRoot "target\offline\UAW_0.1.0_x64_offline" }
+$tauriConfig = Get-Content -LiteralPath (Join-Path $projectRoot "apps\desktop\src-tauri\tauri.conf.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+$appVersion = [string]$tauriConfig.version
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $projectRoot "target\offline\UAW_${appVersion}_x64_offline" }
 if (-not $CacheDirectory) { $CacheDirectory = Join-Path $projectRoot "target\offline-cache" }
 if (-not $SigningKey) { $SigningKey = Join-Path $projectRoot "secrets\catalog-signing-key.json" }
 $outputRoot = [System.IO.Path]::GetFullPath($OutputDirectory)
@@ -31,7 +33,7 @@ if (-not (Test-Path -LiteralPath $SigningKey -PathType Leaf)) {
   throw "Publisher signing key was not found: $SigningKey"
 }
 
-$installer = Join-Path $projectRoot "target\release\bundle\nsis\UAW_0.1.0_x64-setup.exe"
+$installer = Join-Path $projectRoot "target\release\bundle\nsis\UAW_${appVersion}_x64-setup.exe"
 if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
   throw "Release installer is missing. Run scripts\build-release.ps1 first."
 }
@@ -42,7 +44,6 @@ if (Test-Path -LiteralPath $outputRoot) {
 }
 New-Item -ItemType Directory -Force -Path $outputRoot | Out-Null
 
-$appVersion = "0.1.0"
 $modelCatalog = @{
   "sd15-fp16" = @{
     file = "v1-5-pruned-emaonly-fp16.safetensors"
@@ -164,6 +165,13 @@ foreach ($file in $files) {
   }
 }
 $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+$hasOllama = @($manifestFiles | Where-Object { $_.role -eq "ollama-installer" }).Count -gt 0
+$hasImageModel = @($manifestFiles | Where-Object { $_.role -eq "image-model" }).Count -gt 0
+$hasComponents = @($manifestFiles | Where-Object { $_.role -eq "runtime" }).Count -gt 0
+$componentSelection = (@($ComponentIds -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } | Sort-Object -Unique) -join ',')
+if ($hasOllama -and $hasImageModel -and $hasComponents -and $componentSelection -eq "comfyui,ffmpeg") { $profile = "full" }
+elseif (-not $hasOllama -and -not $hasImageModel -and -not $hasComponents) { $profile = "base" }
+else { $profile = "custom" }
 $payload = [ordered]@{
   schema_version = 1
   kind = "uaw-offline-distribution"
@@ -171,7 +179,7 @@ $payload = [ordered]@{
   min_app_version = $appVersion
   created_at_unix_ms = $now
   signing_key_id = "uaw-catalog-2026-01"
-  profile = if ($modelIncluded -or $componentPackIncluded) { "full" } else { "base" }
+  profile = $profile
   files = $manifestFiles
 }
 $payloadPath = Join-Path $outputRoot "manifest.payload.json"

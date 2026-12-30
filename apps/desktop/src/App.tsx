@@ -40,6 +40,8 @@ type CatalogUpdate = { id: string; name: string; current_version: string | null;
 type CatalogStatus = { source_configured: boolean; source_url: string | null; active_source: string; catalog_version: number; generated_at: string | null; checked_at_unix_ms: number | null; last_error: string | null; updates: CatalogUpdate[] };
 type StorageLocationView = { active_root: string; program_dir: string; settings_file: string; manual_root: string | null; pending_root: string; source: "portable" | "legacy" | "manual" | "environment"; legacy_root: string | null; restart_required: boolean; warning: string | null };
 type CatalogCheckResult = { changed: boolean; catalog_version: number; generated_at: string; checked_at_unix_ms: number; updates: CatalogUpdate[] };
+type AppUpdateStatus = { schema_version: number; current_version: string; source_url: string; checked_at_unix_ms: number | null; available_version: string | null; notes: string | null; last_error: string | null };
+type AppUpdateProgress = { phase: "downloading" | "installing" | string; downloaded_bytes: number; total_bytes: number | null };
 
 const catalogErrorKey = (reason: unknown) => {
   const text = String(reason);
@@ -47,6 +49,16 @@ const catalogErrorKey = (reason: unknown) => {
   if (text.includes("catalog-network") || text.includes("catalog-http")) return "updates.errorNetwork";
   if (text.includes("catalog-downgrade") || text.includes("catalog-conflict")) return "updates.errorSafety";
   return "updates.errorInvalid";
+};
+
+const appUpdateErrorKey = (reason: unknown) => {
+  const text = String(reason).toLowerCase();
+  if (text.includes("app-update-none")) return "appUpdate.errorNone";
+  if (text.includes("app-update-busy")) return "appUpdate.errorBusy";
+  if (text.includes("app-update-source") || text.includes("secure protocol") || text.includes("insecure transport") || text.includes("invalid url")) return "appUpdate.errorSource";
+  if (text.includes("signature") || text.includes("signed version") || text.includes("signed for version") || text.includes("does not specify the version") || text.includes("version mismatch") || text.includes("minisign") || text.includes("public key")) return "appUpdate.errorSignature";
+  if (text.includes("network") || text.includes("request") || text.includes("connect") || text.includes("timed out") || text.includes("download") || text.includes("404")) return "appUpdate.errorNetwork";
+  return "appUpdate.errorInvalid";
 };
 
 const progressPercent = (value: InstallProgress | null) => (value && value.total ? Math.min(100, Math.round((value.downloaded / value.total) * 100)) : 0);
@@ -485,6 +497,8 @@ function App() {
   const [componentCatalog, setComponentCatalog] = useState<ComponentSpec[]>([]);
   const [componentStates, setComponentStates] = useState<ComponentState[]>([]);
   const [catalogStatus, setCatalogStatus] = useState<CatalogStatus | null>(null);
+  const [appUpdateStatus, setAppUpdateStatus] = useState<AppUpdateStatus | null>(null);
+  const [appUpdateProgress, setAppUpdateProgress] = useState<AppUpdateProgress | null>(null);
   const [storageLocation, setStorageLocation] = useState<StorageLocationView | null>(null);
   const [componentChoice, setComponentChoice] = useState<Record<string, string>>({});
   const [componentBusy, setComponentBusy] = useState<string | null>(null);
@@ -615,6 +629,7 @@ function App() {
     void invoke<ComponentSpec[]>("p5_components_catalog").then((items) => setComponentCatalog(ensureArray<ComponentSpec>(items))).catch(() => undefined);
     void invoke<ComponentState[]>("p5_component_states").then((items) => setComponentStates(Array.isArray(items) ? items : [])).catch(() => undefined);
     void invoke<CatalogStatus>("p5_catalog_status").then(setCatalogStatus).catch(() => undefined);
+    void invoke<AppUpdateStatus>("p10_app_update_status").then(setAppUpdateStatus).catch(() => undefined);
   }, [applyTasks]);
 
   useEffect(() => {
@@ -696,6 +711,7 @@ function App() {
     let unlistenInstall: (() => void) | undefined;
     let unlistenModelPull: (() => void) | undefined;
     let unlistenUpdate: (() => void) | undefined;
+    let unlistenAppUpdate: (() => void) | undefined;
     let unlistenSetup: (() => void) | undefined;
     let unlistenImageModel: (() => void) | undefined;
     void listen<{ conversation_id: number; delta: string }>("uaw://chat-delta", (event) => {
@@ -730,11 +746,14 @@ function App() {
       void invoke<ComponentSpec[]>("p5_components_catalog").then((items) => setComponentCatalog(ensureArray<ComponentSpec>(items))).catch(() => undefined);
       void invoke<ComponentState[]>("p5_component_states").then((items) => setComponentStates(Array.isArray(items) ? items : [])).catch(() => undefined);
     }).then((fn) => { unlistenUpdate = fn; });
+    void listen<AppUpdateProgress>("uaw://app-update-progress", (event) => {
+      setAppUpdateProgress(event.payload);
+    }).then((fn) => { unlistenAppUpdate = fn; });
     return () => {
       disposed = true;
       window.clearTimeout(minimumTimer);
       window.clearTimeout(leaveTimer);
-      unlistenDelta?.(); unlistenError?.(); unlistenInstall?.(); unlistenModelPull?.(); unlistenUpdate?.(); unlistenSetup?.(); unlistenImageModel?.();
+      unlistenDelta?.(); unlistenError?.(); unlistenInstall?.(); unlistenModelPull?.(); unlistenUpdate?.(); unlistenAppUpdate?.(); unlistenSetup?.(); unlistenImageModel?.();
     };
   }, [notify]);
 
@@ -2342,6 +2361,45 @@ function App() {
     return comp.variants.some((item) => item.id === pick) ? pick : comp.variants[0].id;
   }
 
+  async function checkAppUpdate() {
+    setBusyAction("app-update-check");
+    setAppUpdateProgress(null);
+    try {
+      const status = await invoke<AppUpdateStatus>("p10_app_update_check");
+      setAppUpdateStatus(status);
+      if (status.available_version) {
+        notify("update", t("appUpdate.availableTitle"), t("appUpdate.availableText", { version: status.available_version }));
+      } else if (status.last_error) {
+        notify("error", t("appUpdate.checkFailedTitle"), t(appUpdateErrorKey(status.last_error)));
+      } else {
+        notify("success", t("appUpdate.upToDateTitle"), t("appUpdate.upToDateText"));
+      }
+    } catch (reason) {
+      notify("error", t("appUpdate.checkFailedTitle"), t(appUpdateErrorKey(reason)));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function installAppUpdate() {
+    const version = appUpdateStatus?.available_version;
+    if (!version) return;
+    if (!window.confirm(t("appUpdate.confirm", { version }))) return;
+    setBusyAction("app-update-install");
+    setAppUpdateProgress({ phase: "downloading", downloaded_bytes: 0, total_bytes: null });
+    try {
+      await invoke("p10_app_update_install");
+      setAppUpdateProgress(null);
+    } catch (reason) {
+      setAppUpdateProgress(null);
+      notify("error", t("appUpdate.installFailedTitle"), t(appUpdateErrorKey(reason)));
+      const next = await invoke<AppUpdateStatus>("p10_app_update_status").catch(() => null);
+      if (next) setAppUpdateStatus(next);
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   async function checkCatalogUpdates() {
     setBusyAction("catalog-check");
     try {
@@ -2832,32 +2890,83 @@ function App() {
             </div>
             {advanced ? (
               <div className="panel narrow update-panel">
-                <div className="section-heading">
-                  <div><h2>{t("updates.title")}</h2><p>{t("updates.text")}</p></div>
-                  {catalogStatus?.source_configured ? (
-                    <button className="secondary" type="button" disabled={busyAction === "catalog-check"} onClick={() => void checkCatalogUpdates()}>
-                      {busyAction === "catalog-check" ? t("updates.checking") : t("updates.check")}
-                    </button>
-                  ) : null}
+                <div>
+                  <h2>{t("updates.title")}</h2>
+                  <p>{t("appUpdate.overview")}</p>
                 </div>
-                {!catalogStatus ? null : !catalogStatus.source_configured ? (
-                  <p className="muted small">{t("updates.notConfigured")}</p>
-                ) : (
-                  <>
-                    <p className="muted small">
-                      {catalogStatus.last_error
-                        ? t(catalogErrorKey(catalogStatus.last_error))
-                        : catalogStatus.updates.length > 0
-                          ? t("updates.found", { count: catalogStatus.updates.length })
-                          : catalogStatus.catalog_version > 0
-                            ? t("updates.upToDate")
-                            : t("updates.ready")}
-                    </p>
-                    {catalogStatus.checked_at_unix_ms ? (
-                      <p className="muted small">{t("updates.lastChecked")}: {new Date(catalogStatus.checked_at_unix_ms).toLocaleString(localeTag, { dateStyle: "medium", timeStyle: "short" })}</p>
+                <section className="update-group app-update-group">
+                  <div className="section-heading">
+                    <div>
+                      <h3>{t("appUpdate.title")}</h3>
+                      <p className="muted small">{appUpdateStatus ? t("appUpdate.current", { version: appUpdateStatus.current_version }) : t("appUpdate.loading")}</p>
+                    </div>
+                    <button className="secondary" type="button" disabled={busyAction !== null} onClick={() => void checkAppUpdate()}>
+                      {busyAction === "app-update-check" ? t("appUpdate.checking") : t("appUpdate.check")}
+                    </button>
+                  </div>
+                  {appUpdateProgress ? (
+                    <div className="backup-progress app-update-progress" role="status">
+                      <div className="backup-progress-head">
+                        <span>{appUpdateProgress.phase === "installing" ? t("appUpdate.verifying") : t("appUpdate.downloading")}</span>
+                        {appUpdateProgress.total_bytes ? <strong>{Math.min(100, Math.round((appUpdateProgress.downloaded_bytes / appUpdateProgress.total_bytes) * 100))}%</strong> : null}
+                      </div>
+                      <div className="backup-progress-track">
+                        <span style={{ width: appUpdateProgress.phase === "installing" ? "100%" : appUpdateProgress.total_bytes ? `${Math.min(100, Math.round((appUpdateProgress.downloaded_bytes / appUpdateProgress.total_bytes) * 100))}%` : "18%" }} />
+                      </div>
+                      <small>{appUpdateProgress.phase === "installing"
+                        ? t("appUpdate.installingHint")
+                        : appUpdateProgress.total_bytes
+                          ? t("appUpdate.progressBytes", { downloaded: formatSize(appUpdateProgress.downloaded_bytes), total: formatSize(appUpdateProgress.total_bytes) })
+                          : t("appUpdate.downloadingUnknown", { downloaded: formatSize(appUpdateProgress.downloaded_bytes) })}</small>
+                    </div>
+                  ) : appUpdateStatus?.available_version ? (
+                    <div className="app-update-available">
+                      <p><strong>{t("appUpdate.available", { version: appUpdateStatus.available_version })}</strong></p>
+                      {appUpdateStatus.notes ? <div className="app-update-notes"><span className="muted small">{t("appUpdate.notes")}</span><p>{appUpdateStatus.notes}</p></div> : null}
+                      <div className="form-actions">
+                        <button className="primary" type="button" disabled={busyAction !== null} onClick={() => void installAppUpdate()}>
+                          {busyAction === "app-update-install" ? t("appUpdate.installing") : t("appUpdate.install")}
+                        </button>
+                      </div>
+                      <p className="muted small">{t("appUpdate.keepData")}</p>
+                    </div>
+                  ) : appUpdateStatus?.last_error ? (
+                    <p className="muted small" role="alert">{t(appUpdateErrorKey(appUpdateStatus.last_error))}</p>
+                  ) : (
+                    <p className="muted small">{appUpdateStatus?.checked_at_unix_ms ? t("appUpdate.upToDate") : t("appUpdate.idle")}</p>
+                  )}
+                  {appUpdateStatus?.checked_at_unix_ms && !appUpdateProgress ? (
+                    <p className="muted small">{t("appUpdate.lastChecked")}: {new Date(appUpdateStatus.checked_at_unix_ms).toLocaleString(localeTag, { dateStyle: "medium", timeStyle: "short" })}</p>
+                  ) : null}
+                </section>
+                <section className="update-group">
+                  <div className="section-heading">
+                    <div><h3>{t("updates.componentsTitle")}</h3><p>{t("updates.text")}</p></div>
+                    {catalogStatus?.source_configured ? (
+                      <button className="secondary" type="button" disabled={busyAction === "catalog-check"} onClick={() => void checkCatalogUpdates()}>
+                        {busyAction === "catalog-check" ? t("updates.checking") : t("updates.check")}
+                      </button>
                     ) : null}
-                  </>
-                )}
+                  </div>
+                  {!catalogStatus ? null : !catalogStatus.source_configured ? (
+                    <p className="muted small">{t("updates.notConfigured")}</p>
+                  ) : (
+                    <>
+                      <p className="muted small">
+                        {catalogStatus.last_error
+                          ? t(catalogErrorKey(catalogStatus.last_error))
+                          : catalogStatus.updates.length > 0
+                            ? t("updates.found", { count: catalogStatus.updates.length })
+                            : catalogStatus.catalog_version > 0
+                              ? t("updates.upToDate")
+                              : t("updates.ready")}
+                      </p>
+                      {catalogStatus.checked_at_unix_ms ? (
+                        <p className="muted small">{t("updates.lastChecked")}: {new Date(catalogStatus.checked_at_unix_ms).toLocaleString(localeTag, { dateStyle: "medium", timeStyle: "short" })}</p>
+                      ) : null}
+                    </>
+                  )}
+                </section>
               </div>
             ) : null}
             <form className="panel narrow" onSubmit={(event) => { event.preventDefault(); void saveGenerationSettings(); }}>

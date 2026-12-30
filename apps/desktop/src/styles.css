@@ -621,6 +621,22 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .backup-progress small { color: var(--muted); font-size: 10.5px; }
 .backup-transfer-actions { justify-content: flex-end; margin-top: 0; }
 
+/* Application and component update checks */
+.update-panel { display: grid; gap: 16px; }
+.update-group { display: grid; gap: 10px; min-width: 0; padding-top: 14px; border-top: 1px solid var(--border); }
+.update-panel > .update-group:first-of-type { padding-top: 0; border-top: 0; }
+.update-group h3 { margin: 0; font-size: 13px; font-weight: 650; letter-spacing: -0.01em; }
+.update-group .section-heading { align-items: flex-start; gap: 14px; margin-bottom: 0; }
+.update-group .section-heading > div { min-width: 0; }
+.update-group .section-heading p { margin: 4px 0 0; line-height: 1.5; }
+.update-group > p { margin: 0; line-height: 1.5; }
+.app-update-available { display: grid; gap: 10px; min-width: 0; padding: 12px 13px; border: 1px solid var(--border); border-radius: 13px; background: var(--bg-soft); }
+.app-update-available > p { margin: 0; }
+.app-update-notes { display: grid; gap: 3px; min-width: 0; }
+.app-update-notes p { margin: 0; overflow-wrap: anywhere; font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; }
+.app-update-progress { min-width: 0; }
+.app-update-progress .backup-progress-track span { transition: width .15s linear; }
+
 /* Offline component packages */
 .offline-pack-entry .section-heading { margin-bottom: 8px; }
 .offline-pack-entry-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
