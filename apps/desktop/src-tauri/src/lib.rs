@@ -9,6 +9,7 @@ use uaw_core::backups::{
     BackupExportResult, BackupImportPreview, BackupNotice, BackupService, BackupSummary,
     BackupTransferProgress, RestoreStageResult,
 };
+use uaw_core::cad::{CadInput, CadJobView, CadOverview, CadParameters, CadService};
 use uaw_core::catalog::{
     active_components, catalog_status, check_catalog, CatalogCheckResult, CatalogStatus,
 };
@@ -203,6 +204,7 @@ struct DesktopState {
     music_engine: Arc<MusicEngine>,
     video: Arc<VideoService>,
     video_downloads: Arc<OfflinePackRegistry>,
+    cad: Arc<CadService>,
 }
 
 fn desktop_storage_root(state: &DesktopState) -> Result<std::path::PathBuf, String> {
@@ -1518,6 +1520,80 @@ async fn p9_freecad_step(
 }
 
 #[tauri::command]
+async fn p9_cad_overview(
+    state: State<'_, DesktopState>,
+    limit: Option<u32>,
+    refresh_engines: Option<bool>,
+) -> Result<CadOverview, String> {
+    let service = Arc::clone(&state.cad);
+    tauri::async_runtime::spawn_blocking(move || {
+        service.overview(limit.unwrap_or(40), refresh_engines.unwrap_or(false))
+    })
+    .await
+    .map_err(|error| format!("cad overview worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p9_cad_inputs(state: State<'_, DesktopState>) -> Result<Vec<CadInput>, String> {
+    let service = Arc::clone(&state.cad);
+    tauri::async_runtime::spawn_blocking(move || service.list_inputs())
+        .await
+        .map_err(|error| format!("cad inputs worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p9_cad_import_model(
+    state: State<'_, DesktopState>,
+    source_path: String,
+) -> Result<CadInput, String> {
+    let service = Arc::clone(&state.cad);
+    tauri::async_runtime::spawn_blocking(move || service.import_model(&source_path))
+        .await
+        .map_err(|error| format!("cad import worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p9_cad_enqueue_parametric(
+    state: State<'_, DesktopState>,
+    parameters: CadParameters,
+) -> Result<CadJobView, String> {
+    let service = Arc::clone(&state.cad);
+    tauri::async_runtime::spawn_blocking(move || service.enqueue_parametric(parameters))
+        .await
+        .map_err(|error| format!("cad enqueue worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p9_cad_enqueue_conversion(
+    state: State<'_, DesktopState>,
+    source: String,
+    target_format: String,
+) -> Result<CadJobView, String> {
+    let service = Arc::clone(&state.cad);
+    tauri::async_runtime::spawn_blocking(move || {
+        service.enqueue_conversion(&source, &target_format)
+    })
+    .await
+    .map_err(|error| format!("cad conversion worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p9_cad_cancel(state: State<'_, DesktopState>, id: i64) -> Result<CadJobView, String> {
+    let service = Arc::clone(&state.cad);
+    tauri::async_runtime::spawn_blocking(move || service.cancel_job(id))
+        .await
+        .map_err(|error| format!("cad cancel worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p9_cad_retry(state: State<'_, DesktopState>, id: i64) -> Result<CadJobView, String> {
+    let service = Arc::clone(&state.cad);
+    tauri::async_runtime::spawn_blocking(move || service.retry_job(id))
+        .await
+        .map_err(|error| format!("cad retry worker failed: {error}"))?
+}
+
+#[tauri::command]
 async fn p1_send_message(
     app: tauri::AppHandle,
     state: State<'_, DesktopState>,
@@ -1913,9 +1989,15 @@ pub fn run() {
             let backups = Arc::new(BackupService::open(application.storage_root()).map_err(
                 |error| std::io::Error::other(format!("cannot open backup service: {error}")),
             )?);
+            let cad = Arc::new(
+                CadService::open(application.storage_root()).map_err(|error| {
+                    std::io::Error::other(format!("cannot open cad service: {error}"))
+                })?,
+            );
             let auto_start = Arc::clone(&engines);
             let queue_worker = Arc::clone(&comfy);
             let music_worker = Arc::clone(&music);
+            let cad_worker = Arc::clone(&cad);
             let recovery_agent = Arc::clone(&agent);
             let catalog_root = application.storage_root().to_path_buf();
             let catalog_source = application.catalog_source_url();
@@ -1945,6 +2027,7 @@ pub fn run() {
                 music_engine,
                 video,
                 video_downloads: Arc::new(OfflinePackRegistry::default()),
+                cad,
             });
             recovery_agent.recover_in_background();
             std::thread::Builder::new()
@@ -1964,6 +2047,15 @@ pub fn run() {
                 })
                 .map_err(|error| {
                     std::io::Error::other(format!("cannot start music queue worker: {error}"))
+                })?;
+            std::thread::Builder::new()
+                .name("uaw-cad-queue".to_owned())
+                .spawn(move || loop {
+                    let _ = cad_worker.process_queue_once();
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                })
+                .map_err(|error| {
+                    std::io::Error::other(format!("cannot start CAD queue worker: {error}"))
                 })?;
             std::thread::spawn(move || {
                 let _ = auto_start.start_comfyui();
@@ -2106,6 +2198,13 @@ pub fn run() {
             p10_verify_distribution,
             p9_blender_convert,
             p9_freecad_step,
+            p9_cad_overview,
+            p9_cad_inputs,
+            p9_cad_import_model,
+            p9_cad_enqueue_parametric,
+            p9_cad_enqueue_conversion,
+            p9_cad_cancel,
+            p9_cad_retry,
             p6_overview,
             p6_add_domain,
             p6_remove_domain,

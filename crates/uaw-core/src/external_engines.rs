@@ -1,7 +1,7 @@
 use crate::hardware::{find_in_path, find_managed_engine};
 use crate::process::{
-    mark_low_integrity_dir, run_bounded, sandboxed_environment, ProcessOutput, ProcessSpec,
-    SandboxPolicy,
+    external_path, mark_low_integrity_dir, run_bounded, sandboxed_environment, ProcessOutput,
+    ProcessSpec, SandboxPolicy,
 };
 use crate::security::StorageRoot;
 use serde::Deserialize;
@@ -12,12 +12,24 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const TRANSFORM_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const VERSION_TIMEOUT: Duration = Duration::from_secs(60);
 const OUTPUT_LIMIT: usize = 256 * 1024;
+
+pub const BLENDER_COMPONENT: &str = "blender";
+pub const FREECAD_COMPONENT: &str = "freecad";
+pub const BLENDER_FORMATS: &[&str] = &["stl", "obj", "gltf", "glb"];
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModelConvertInput {
     pub source: String,
     pub destination: String,
+}
+
+/// Версия внешнего движка, полученная из его собственного вывода.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineVersion {
+    pub version: String,
+    pub raw: String,
 }
 
 pub struct ExternalEngineService {
@@ -43,31 +55,125 @@ impl ExternalEngineService {
         Ok(Self { root, sandbox_temp })
     }
 
-    pub fn blender_convert(&self, input: ModelConvertInput) -> Result<Value, String> {
-        let executable = find_managed_engine(self.root.canonical(), "blender", &["blender.exe", "blender"])
-            .or_else(|| find_in_path(&["blender.exe", "blender"]))
-            .ok_or_else(|| "Blender не найден: установите его в разделе «Оборудование и движки» или добавьте в PATH".to_owned())?;
-        let source = self.resolve_existing(&input.source)?;
-        let destination = self.resolve_output(&input.destination)?;
-        let source_kind = extension(&source)?;
-        let destination_kind = extension(&destination)?;
-        if !matches!(source_kind.as_str(), "stl" | "obj" | "gltf" | "glb")
-            || !matches!(destination_kind.as_str(), "stl" | "obj" | "gltf" | "glb")
-        {
+    pub fn storage_root(&self) -> &Path {
+        self.root.canonical()
+    }
+
+    /// Blender из управляемой установки UAW или из PATH.
+    pub fn blender_executable(&self) -> Option<PathBuf> {
+        find_managed_engine(
+            self.root.canonical(),
+            BLENDER_COMPONENT,
+            &["blender.exe", "blender"],
+        )
+        .or_else(|| find_in_path(&["blender.exe", "blender"]))
+    }
+
+    /// FreeCADCmd из управляемой установки UAW или из PATH.
+    pub fn freecad_executable(&self) -> Option<PathBuf> {
+        find_managed_engine(
+            self.root.canonical(),
+            FREECAD_COMPONENT,
+            &["FreeCADCmd.exe", "freecadcmd.exe", "freecadcmd"],
+        )
+        .or_else(|| find_in_path(&["FreeCADCmd.exe", "freecadcmd.exe", "freecadcmd"]))
+    }
+
+    pub fn blender_missing_message() -> &'static str {
+        "Blender не найден: установите его в разделе «Оборудование и движки» или добавьте в PATH"
+    }
+
+    pub fn freecad_missing_message() -> &'static str {
+        "FreeCADCmd не найден: установите FreeCAD в разделе «Оборудование и движки» или добавьте в PATH"
+    }
+
+    /// Спрашивает версию у Blender в том же restricted LUA/Low sandbox,
+    /// в котором выполняются преобразования.
+    pub fn blender_version(&self) -> Result<EngineVersion, String> {
+        let executable = self
+            .blender_executable()
+            .ok_or_else(|| Self::blender_missing_message().to_owned())?;
+        let raw = self.run_version(&executable, &["--version"])?;
+        let line = raw
+            .lines()
+            .map(str::trim)
+            .find(|line| line.to_ascii_lowercase().starts_with("blender"))
+            .ok_or_else(|| format!("Blender не сообщил версию: {}", tail(raw.as_bytes())))?;
+        let version = line
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .trim_end_matches(|character: char| !character.is_ascii_digit() && character != '.')
+            .to_owned();
+        if version.is_empty() {
+            return Err(format!(
+                "Blender не сообщил версию: {}",
+                tail(raw.as_bytes())
+            ));
+        }
+        Ok(EngineVersion {
+            version,
+            raw: line.to_owned(),
+        })
+    }
+
+    /// Спрашивает версию у FreeCADCmd в restricted LUA/Low sandbox.
+    pub fn freecad_version(&self) -> Result<EngineVersion, String> {
+        let executable = self
+            .freecad_executable()
+            .ok_or_else(|| Self::freecad_missing_message().to_owned())?;
+        let raw = self.run_version(&executable, &["--version"])?;
+        let line = raw
+            .lines()
+            .map(str::trim)
+            .find(|line| line.to_ascii_lowercase().starts_with("freecad"))
+            .ok_or_else(|| format!("FreeCADCmd не сообщил версию: {}", tail(raw.as_bytes())))?;
+        let version = line
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .to_owned();
+        if version.is_empty() {
+            return Err(format!(
+                "FreeCADCmd не сообщил версию: {}",
+                tail(raw.as_bytes())
+            ));
+        }
+        Ok(EngineVersion {
+            version,
+            raw: line.to_owned(),
+        })
+    }
+
+    /// Конвертация модели через Blender в restricted sandbox. Пишет только в
+    /// указанный файл назначения и возвращает его размер. Вызывающий код сам
+    /// проверяет результат до публикации.
+    pub fn convert_blender(
+        &self,
+        source: &Path,
+        destination: &Path,
+        source_kind: &str,
+        target_kind: &str,
+    ) -> Result<u64, String> {
+        if !BLENDER_FORMATS.contains(&source_kind) || !BLENDER_FORMATS.contains(&target_kind) {
             return Err("Blender adapter supports stl, obj, gltf and glb".to_owned());
         }
+        let executable = self
+            .blender_executable()
+            .ok_or_else(|| Self::blender_missing_message().to_owned())?;
+        self.ensure_parent(destination)?;
         let (script, _script_guard) =
             self.write_runtime_script("runtime/blender_convert.py", BLENDER_SCRIPT)?;
         let args = vec![
             "--background".to_owned(),
             "--factory-startup".to_owned(),
             "--python".to_owned(),
-            script.to_string_lossy().into_owned(),
+            external_path(&script).to_string_lossy().into_owned(),
             "--".to_owned(),
-            source.to_string_lossy().into_owned(),
-            destination.to_string_lossy().into_owned(),
-            source_kind,
-            destination_kind,
+            external_path(source).to_string_lossy().into_owned(),
+            external_path(destination).to_string_lossy().into_owned(),
+            source_kind.to_owned(),
+            target_kind.to_owned(),
         ];
         let output = self.run_engine(&executable, args, TRANSFORM_TIMEOUT)?;
         if output.timed_out {
@@ -79,26 +185,27 @@ impl ExternalEngineService {
                 tail(&output.stderr)
             ));
         }
-        Ok(
-            json!({"engine":"blender","source":input.source,"destination":input.destination,"bytes":fs::metadata(&destination).map_err(|error| error.to_string())?.len()}),
+        published_file_size(
+            destination,
+            "Blender завершился, но не создал файл результата. Проверьте исходную модель и версию Blender.",
         )
     }
 
-    pub fn freecad_export_step(&self, input: ModelConvertInput) -> Result<Value, String> {
-        let executable = find_managed_engine(self.root.canonical(), "freecad", &["FreeCADCmd.exe", "freecadcmd.exe", "freecadcmd"])
-            .or_else(|| find_in_path(&["FreeCADCmd.exe", "freecadcmd.exe", "freecadcmd"]))
-            .ok_or_else(|| "FreeCADCmd не найден: установите FreeCAD в разделе «Оборудование и движки» или добавьте в PATH".to_owned())?;
-        let source = self.resolve_existing(&input.source)?;
-        let destination = self.resolve_output(&input.destination)?;
-        if extension(&source)? != "fcstd" || extension(&destination)? != "step" {
+    /// Экспорт FCStd в STEP через FreeCADCmd в restricted sandbox.
+    pub fn export_step(&self, source: &Path, destination: &Path) -> Result<u64, String> {
+        if extension(source)? != "fcstd" || extension(destination)? != "step" {
             return Err("FreeCAD adapter accepts FCStd to STEP".to_owned());
         }
+        let executable = self
+            .freecad_executable()
+            .ok_or_else(|| Self::freecad_missing_message().to_owned())?;
+        self.ensure_parent(destination)?;
         let (script, _script_guard) =
             self.write_runtime_script("runtime/freecad_export.py", FREECAD_SCRIPT)?;
         let args = vec![
-            script.to_string_lossy().into_owned(),
-            source.to_string_lossy().into_owned(),
-            destination.to_string_lossy().into_owned(),
+            external_path(&script).to_string_lossy().into_owned(),
+            external_path(source).to_string_lossy().into_owned(),
+            external_path(destination).to_string_lossy().into_owned(),
         ];
         let output = self.run_engine(&executable, args, TRANSFORM_TIMEOUT)?;
         if output.timed_out {
@@ -107,9 +214,64 @@ impl ExternalEngineService {
         if !output.status.is_some_and(|status| status.success()) {
             return Err(format!("FreeCAD export failed: {}", tail(&output.stderr)));
         }
-        Ok(
-            json!({"engine":"freecad","source":input.source,"destination":input.destination,"bytes":fs::metadata(&destination).map_err(|error| error.to_string())?.len()}),
+        published_file_size(
+            destination,
+            "FreeCADCmd завершился, но не создал файл STEP. Проверьте документ FCStd.",
         )
+    }
+
+    pub fn blender_convert(&self, input: ModelConvertInput) -> Result<Value, String> {
+        let source = self.resolve_existing(&input.source)?;
+        let destination = self.resolve_output(&input.destination)?;
+        let source_kind = extension(&source)?;
+        let destination_kind = extension(&destination)?;
+        let bytes = self.convert_blender(&source, &destination, &source_kind, &destination_kind)?;
+        Ok(
+            json!({"engine":"blender","source":input.source,"destination":input.destination,"bytes":bytes}),
+        )
+    }
+
+    pub fn freecad_export_step(&self, input: ModelConvertInput) -> Result<Value, String> {
+        let source = self.resolve_existing(&input.source)?;
+        let destination = self.resolve_output(&input.destination)?;
+        let bytes = self.export_step(&source, &destination)?;
+        Ok(
+            json!({"engine":"freecad","source":input.source,"destination":input.destination,"bytes":bytes}),
+        )
+    }
+
+    fn run_version(&self, executable: &Path, args: &[&str]) -> Result<String, String> {
+        let output = self.run_engine(
+            executable,
+            args.iter().map(|value| (*value).to_owned()).collect(),
+            VERSION_TIMEOUT,
+        )?;
+        if output.timed_out {
+            return Err("движок не ответил на запрос версии за 60 секунд".to_owned());
+        }
+        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !stderr.trim().is_empty() {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&stderr);
+        }
+        if text.trim().is_empty() {
+            return Err(format!(
+                "движок завершился без вывода версии (код {:?})",
+                output.status.and_then(|status| status.code())
+            ));
+        }
+        Ok(text)
+    }
+
+    fn ensure_parent(&self, destination: &Path) -> Result<(), String> {
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("cannot create output directory: {error}"))?;
+        }
+        Ok(())
     }
 
     fn resolve_existing(&self, value: &str) -> Result<PathBuf, String> {
@@ -159,7 +321,7 @@ impl ExternalEngineService {
             &ProcessSpec {
                 program: executable.to_path_buf(),
                 args,
-                cwd: self.root.canonical().to_path_buf(),
+                cwd: external_path(self.root.canonical()),
                 env: sandboxed_environment(&self.sandbox_temp),
                 sandbox: SandboxPolicy::Restricted,
             },
@@ -168,6 +330,14 @@ impl ExternalEngineService {
         )
         .map_err(|error| format!("cannot run external engine: {error}"))
     }
+}
+
+fn published_file_size(destination: &Path, missing_message: &str) -> Result<u64, String> {
+    let metadata = fs::metadata(destination).map_err(|_| missing_message.to_owned())?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(missing_message.to_owned());
+    }
+    Ok(metadata.len())
 }
 
 fn extension(path: &Path) -> Result<String, String> {
@@ -232,5 +402,17 @@ mod tests {
         let service = ExternalEngineService::open(directory.path()).unwrap();
         assert!(service.resolve_output("../outside.glb").is_err());
         assert!(service.resolve_existing("../secret.stl").is_err());
+    }
+
+    #[test]
+    fn unknown_formats_are_rejected_before_starting_an_engine() {
+        let directory = tempdir().unwrap();
+        let service = ExternalEngineService::open(directory.path()).unwrap();
+        let source = directory.path().join("a.stl");
+        let destination = directory.path().join("b.glb");
+        let error = service
+            .convert_blender(&source, &destination, "stl", "exe")
+            .unwrap_err();
+        assert!(error.contains("supports stl"));
     }
 }

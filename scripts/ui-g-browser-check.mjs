@@ -156,6 +156,25 @@ const mockSource = `
     engine: { id: "comfyui", lifecycle: "running", installed: true, executable: null, endpoint: "http://127.0.0.1:8188", pid: 1234, started_at_unix_ms: now - 6000, detail: "Локальный ComfyUI готов.", log_tail: [] },
     media: { available: true, executable: "ffmpeg.exe", version: "ffmpeg version 9.0.2" },
   };
+  const plateValidation = { kind: "parametric", units: "mm", vertices: 452, faces: 904, watertight: true, is_volume: true, degenerate_faces: 0, euler_number: 2, mesh_volume_mm3: 19452.79, brep_volume_mm3: 19452.8, extents_mm: [80, 50, 5], expected_extents_mm: [80, 50, 5], step_solids: 1, step_volume_mm3: 19452.8, step_valid: true, tolerance_mm: 0.15, volume_tolerance_ratio: 0.01 };
+  const cad = {
+    engines: [
+      { id: "blender", name: "Blender", role: "Конвертация STL, OBJ и GLB в изолированном процессе", license: "GPL-3.0", required_version: "4.5.12", installed: true, compatible: true, version: "4.5.12", detail: "Blender 4.5.12 готов: конвертация выполняется в restricted-песочнице.", executable: "C:\\\\Users\\\\mock\\\\UAW\\\\engines\\\\blender\\\\blender.exe" },
+      { id: "freecad", name: "FreeCADCmd", role: "Экспорт документов FCStd в STEP в изолированном процессе", license: "LGPL-2.1", required_version: "26.3", installed: true, compatible: true, version: "26.3.0", detail: "FreeCADCmd 26.3.0 готов: экспорт выполняется в restricted-песочнице.", executable: "C:\\\\Users\\\\mock\\\\UAW\\\\engines\\\\freecad\\\\bin\\\\freecadcmd.exe" },
+      { id: "cadquery", name: "CadQuery", role: "Параметрические детали STEP/STL и проверка геометрии trimesh", license: "Apache-2.0", required_version: "CadQuery 2.8.0 · trimesh 5.2.6", installed: true, compatible: true, version: "CadQuery 2.8.0 · OCP 7.9.3.1.1 · trimesh 5.2.6 · NumPy 2.5.5", detail: "CadQuery и trimesh закреплённых версий готовы.", executable: "C:\\\\Users\\\\mock\\\\UAW\\\\engines\\\\cadquery\\\\venv\\\\Scripts\\\\python.exe" },
+    ],
+    templates: [
+      { id: "mounting_plate", name: "Монтажная пластина", description: "Пластина со скруглёнными углами и четырьмя крепёжными отверстиями. Размеры задаются в миллиметрах.", defaults: { template: "mounting_plate", width: 80, depth: 50, thickness: 5, corner_radius: 6, hole_diameter: 5, hole_inset: 10 }, license: "Apache-2.0", script_sha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789" },
+      { id: "l_bracket", name: "Крепёжный кронштейн", description: "Г-образный кронштейн: основание с двумя отверстиями и вертикальная стенка с одним отверстием.", defaults: { template: "l_bracket", width: 60, depth: 40, height: 50, thickness: 5, base_hole_diameter: 4, wall_hole_diameter: 4, hole_inset: 10 }, license: "Apache-2.0", script_sha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789" },
+    ],
+    jobs: [
+      { id: 61, kind: "parametric", template: "mounting_plate", label: "Монтажная пластина · 80×50×5 мм", status: "completed", parameters: { template: "mounting_plate", width: 80, depth: 50, thickness: 5, corner_radius: 6, hole_diameter: 5, hole_inset: 10 }, provenance: { engine: { name: "CadQuery", version: "2.8.0", cadquery_ocp: "7.9.3.1.1" }, validator: { name: "trimesh", version: "5.2.6" }, template: "mounting_plate", script_sha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", license: "Apache-2.0", units: "mm", local_only: true, sandbox: "restricted-lua-low-integrity" }, outputs: { files: [{ role: "step", file_name: "mounting_plate.step", relative_path: "media/cad/jobs/61/mounting_plate.step", bytes: 29000, sha256: "1111111111111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }, { role: "stl", file_name: "mounting_plate.stl", relative_path: "media/cad/jobs/61/mounting_plate.stl", bytes: 180000, sha256: "2222222222222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }, { role: "report", file_name: "validation.json", relative_path: "media/cad/jobs/61/validation.json", bytes: 900, sha256: "3333333333333333" }], validation: plateValidation }, validation: plateValidation, error: null, error_code: null, created_at_unix_ms: now - 6000, started_at_unix_ms: now - 5800, finished_at_unix_ms: now - 4200, updated_at_unix_ms: now - 4200 },
+      { id: 62, kind: "blender_convert", template: null, label: "Blender · STL → GLB · bracket.stl", status: "completed", parameters: { source: "media/cad/inputs/bracket.stl", source_kind: "stl", target_kind: "glb" }, provenance: { engine: { name: "Blender", version: "4.5.12" }, validator: { name: "trimesh", version: "5.2.6" }, license: "GPL-3.0", source: { relative_path: "media/cad/inputs/bracket.stl", sha256: "4444444444444444", bytes: 120000 }, conversion: { from: "stl", to: "glb" }, units: "mm", local_only: true, sandbox: "restricted-lua-low-integrity" }, outputs: { files: [{ role: "mesh", file_name: "bracket.glb", relative_path: "media/cad/jobs/62/bracket.glb", bytes: 96000, sha256: "5555555555555555666666666666666666666666666666666666666666666666" }], validation: { kind: "mesh", units: "mm", vertices: 120, faces: 236, watertight: true, is_volume: true, degenerate_faces: 0, euler_number: 2, mesh_volume_mm3: 25311.5, brep_volume_mm3: null, extents_mm: [60, 50, 40], expected_extents_mm: null, step_solids: null, step_volume_mm3: null, step_valid: null, tolerance_mm: 0.15, volume_tolerance_ratio: 0.01 } }, validation: null, error: null, error_code: null, created_at_unix_ms: now - 5000, started_at_unix_ms: now - 4800, finished_at_unix_ms: now - 3500, updated_at_unix_ms: now - 3500 },
+      { id: 63, kind: "freecad_step", template: null, label: "FreeCADCmd · FCStd → STEP · cube.FCStd", status: "queued", parameters: { source: "media/cad/inputs/cube.fcstd", source_kind: "fcstd", target_kind: "step" }, provenance: { engine: { name: "FreeCADCmd", version: "26.3.0" }, validator: { name: "CadQuery/OCCT", version: "2.8.0" }, license: "LGPL-2.1", source: { relative_path: "media/cad/inputs/cube.fcstd", sha256: "7777777777777777", bytes: 2458 }, conversion: { from: "fcstd", to: "step" }, units: "mm", local_only: true, sandbox: "restricted-lua-low-integrity" }, outputs: null, validation: null, error: null, error_code: null, created_at_unix_ms: now - 1000, started_at_unix_ms: null, finished_at_unix_ms: null, updated_at_unix_ms: now - 1000 },
+    ],
+    input_formats: ["stl", "obj", "glb", "fcstd"],
+    blender_targets: ["stl", "obj", "glb"],
+  };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback() { return 1; },
@@ -192,6 +211,8 @@ const mockSource = `
         case "p7_music_inputs": return [];
         case "p8_video_overview": return video;
         case "p8_video_inputs": return [];
+        case "p9_cad_overview": return cad;
+        case "p9_cad_inputs": return [];
         default: return [];
       }
     },
@@ -404,6 +425,16 @@ try {
   check(videoLayout.documentWidth <= 1366 && videoLayout.overflow.length === 0 && videoLayout.clipped.length === 0, "P8 video screen overflows: " + JSON.stringify(videoLayout));
   check(await evaluate("document.querySelectorAll('.video-studio .music-job').length === 1 && document.querySelector('.video-studio')?.textContent?.includes('Wan2.2 TI2V-5B') && document.querySelector('.video-studio')?.textContent?.includes('Только локально') && document.querySelector('.video-studio')?.textContent?.includes('export.mp4')"), "P8 video screen did not render model, engine and verified export.");
   await capture("ui-g-p8-video");
+
+  await viewport(1366, 768);
+  await setStorage({ "uaw-locale": "ru", "uaw-theme": "dark", "uaw-advanced": "1" });
+  await reload();
+  await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.trim() === '3D и CAD')?.click()");
+  await waitFor("Boolean(document.querySelector('.cad-studio .music-jobs .music-job'))");
+  const cadLayout = await inspectLayout();
+  check(cadLayout.documentWidth <= 1366 && cadLayout.overflow.length === 0 && cadLayout.clipped.length === 0, "P9 CAD screen overflows: " + JSON.stringify(cadLayout));
+  check(await evaluate("document.querySelectorAll('.cad-studio .music-jobs .music-job').length === 3 && document.querySelectorAll('.cad-studio .settings-grid input[type=number]').length === 6 && document.querySelector('.cad-studio')?.textContent?.includes('CadQuery 2.8.0') && document.querySelector('.cad-studio')?.textContent?.includes('mounting_plate.step') && document.querySelector('.cad-studio')?.textContent?.includes('Водонепроницаемая сетка')"), "P9 CAD screen did not render engines, template fields, outputs and validation.");
+  await capture("ui-g-p9-cad");
 
     const today = new Date();
     const expectedWinter = today.getMonth() === 11 || today.getMonth() === 0 || (today.getMonth() === 1 && today.getDate() === 1);

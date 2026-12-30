@@ -197,6 +197,30 @@ pub const MIGRATIONS: &[Migration] = &[
         CREATE INDEX idx_comfy_jobs_kind_status ON comfy_jobs(kind, status, id);
     "#,
     },
+    Migration {
+        version: 9,
+        name: "p9_cad_jobs",
+        sql: r#"
+        CREATE TABLE cad_jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL CHECK(kind IN ('parametric','blender_convert','freecad_step')),
+            template TEXT,
+            label TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('queued','running','completed','failed','cancelled')),
+            parameters_json TEXT NOT NULL,
+            provenance_json TEXT,
+            outputs_json TEXT,
+            validation_json TEXT,
+            error TEXT,
+            error_code TEXT,
+            created_at_unix_ms INTEGER NOT NULL,
+            started_at_unix_ms INTEGER,
+            finished_at_unix_ms INTEGER,
+            updated_at_unix_ms INTEGER NOT NULL
+        );
+        CREATE INDEX idx_cad_jobs_status ON cad_jobs(status, id);
+    "#,
+    },
 ];
 
 pub struct Database {

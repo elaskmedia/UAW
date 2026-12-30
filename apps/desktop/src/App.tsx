@@ -19,6 +19,7 @@ import { ResponseStyleControl } from "./ResponseStyleControl";
 import { PcControl } from "./PcControl";
 import { MusicStudio } from "./MusicStudio";
 import { VideoStudio } from "./VideoStudio";
+import { CadStudio } from "./CadStudio";
 import { Workshop } from "./Workshop";
 import { playNotificationSound, type NotificationTone } from "./notifications";
 import { useDialogFocus } from "./useDialogFocus";
@@ -85,7 +86,7 @@ type Message = {
 
 type GenerationSettings = { temperature: number; max_tokens: number };
 type Attachment = { name: string; text: string };
-type View = "chat" | "providers" | "settings" | "workshop" | "tools" | "documents" | "setup" | "monitor" | "pc" | "music" | "video";
+type View = "chat" | "providers" | "settings" | "workshop" | "tools" | "documents" | "setup" | "monitor" | "pc" | "music" | "video" | "cad";
 
 function isWinterSeason(now = new Date()): boolean {
   const month = now.getMonth();
@@ -2402,6 +2403,7 @@ function App() {
               <button className={view === "pc" ? "active" : ""} onClick={() => setView("pc")}><Icon name="monitor" />{t("nav.pc")}</button>
               <button className={view === "music" ? "active" : ""} onClick={() => setView("music")}><Icon name="music" />{t("nav.music")}</button>
               <button className={view === "video" ? "active" : ""} onClick={() => setView("video")}><Icon name="video" />{t("nav.video")}</button>
+              <button className={view === "cad" ? "active" : ""} onClick={() => setView("cad")}><Icon name="cad" />{t("nav.cad")}</button>
             </>
           ) : null}
         </nav>
@@ -2439,7 +2441,7 @@ function App() {
           </div>
         ) : null}
         <header className="topbar">
-          <div><span className="topbar-label">{t("top.workspace")}</span><h1>{view === "workshop" ? t("workshop.title") : view === "pc" ? t("nav.pc") : view === "music" ? t("nav.music") : view === "video" ? t("nav.video") : view === "chat" ? (!hasEnabledProvider ? t("view.connectAI") : active?.title ?? t("view.newDialog")) : view === "providers" ? t("view.providers") : view === "tools" ? t("view.tools") : view === "documents" ? t("view.documents") : view === "setup" ? t("view.setup") : view === "monitor" ? t("view.monitor") : t("view.settings")}</h1></div>
+<div><span className="topbar-label">{t("top.workspace")}</span><h1>{view === "workshop" ? t("workshop.title") : view === "pc" ? t("nav.pc") : view === "music" ? t("nav.music") : view === "video" ? t("nav.video") : view === "cad" ? t("nav.cad") : view === "chat" ? (!hasEnabledProvider ? t("view.connectAI") : active?.title ?? t("view.newDialog")) : view === "providers" ? t("view.providers") : view === "tools" ? t("view.tools") : view === "documents" ? t("view.documents") : view === "setup" ? t("view.setup") : view === "monitor" ? t("view.monitor") : t("view.settings")}</h1></div>
           <div className="top-actions">
             {active ? <span className={`badge ${active.mode}`}>{active.mode === "local" ? "LOCAL ONLY" : "CLOUD"}</span> : null}
             {advanced ? (
@@ -2840,7 +2842,7 @@ function App() {
           </div>
         ) : null}
 
-        {view === "workshop" ? <div className="page-scroll workshop-page"><Workshop seasonal={winterSeason} onOpenSetup={() => setView("setup")} /></div> : view === "pc" ? <div className="page-scroll"><PcControl /></div> : view === "music" ? <div className="page-scroll"><MusicStudio /></div> : view === "video" ? <div className="page-scroll"><VideoStudio /></div> : view === "tools" ? (
+        {view === "workshop" ? <div className="page-scroll workshop-page"><Workshop seasonal={winterSeason} onOpenSetup={() => setView("setup")} /></div> : view === "pc" ? <div className="page-scroll"><PcControl /></div> : view === "music" ? <div className="page-scroll"><MusicStudio /></div> : view === "video" ? <div className="page-scroll"><VideoStudio /></div> : view === "cad" ? <div className="page-scroll"><CadStudio /></div> : view === "tools" ? (
           <div className="page-scroll">
             <div className="section-heading"><div><h2>{t("tools.title")}</h2><p>{t("tools.subtitle")}</p></div></div>
             <div className="provider-grid">

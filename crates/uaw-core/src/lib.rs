@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod backups;
+pub mod cad;
 pub mod catalog;
 pub mod comfy;
 pub mod components;
