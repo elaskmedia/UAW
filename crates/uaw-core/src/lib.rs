@@ -17,6 +17,8 @@ pub mod logging;
 pub mod maintenance;
 pub mod mcp;
 pub mod media;
+pub mod music;
+pub mod music_engine;
 pub mod offline_packs;
 pub mod ollama_models;
 pub mod ollama_setup;

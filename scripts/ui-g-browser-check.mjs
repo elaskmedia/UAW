@@ -124,6 +124,18 @@ const mockSource = `
     { id: 31, label: "Векторный постер", status: "running", prompt_id: "mock-prompt", outputs: null, error: null, attempts: 1, created_at_unix_ms: now - 3000, started_at_unix_ms: now - 2500, finished_at_unix_ms: null, updated_at_unix_ms: now - 300 },
   ];
   const p6 = { permission_mode: "confirm", domains: ["127.0.0.1"], apps: ["notepad.exe"], sessions: [{ id: 1, kind: "browser", target: "http://127.0.0.1:43123/", status: "active", summary: "http://127.0.0.1:43123/", created_at_unix_ms: now - 2000, updated_at_unix_ms: now - 500 }], audit: [{ id: 1, session_id: 1, action: "observe", target: null, status: "completed", detail: null, created_at_unix_ms: now - 400 }], pending_count: 0 };
+  const music = {
+    engine: { id: "acestep", lifecycle: "running", installed: true, endpoint: "http://127.0.0.1:8001", pid: 1234, detail: "ACE-Step 1.5 готов. Генерация идёт только на этом компьютере.", log_tail: [], home: "C:\\\\Users\\\\mock\\\\UAW\\\\engines\\\\acestep", model_profile: "acestep-v15-turbo + acestep-5Hz-lm-0.6B", model_license: "MIT" },
+    jobs: [
+      { id: 41, label: "Тихий утренний инструментал", kind: "instrumental", status: "completed", error: null, error_code: null, parameters: { kind: "instrumental", prompt: "warm acoustic guitar", lyrics: "", duration_seconds: 30, language: "en", seed: 42, steps: 8, cover_strength: null, repaint_start_seconds: null, repaint_end_seconds: null, source_audio: null, rights_confirmed: false, timeout_seconds: 900 }, provenance: { dit_model: "acestep-v15-turbo", engine_version: "1.5.0", engine_commit: "2e59c9d00d62c86ddb3d3b779203a20663f001f7", license: "MIT", seed: 42, steps: 8 }, outputs: { wav: { relative_path: "media/music/jobs/41/source.wav", bytes: 512000, sha256: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90" }, exports: [] }, created_at_unix_ms: now - 5000, started_at_unix_ms: now - 4800, finished_at_unix_ms: now - 1000, updated_at_unix_ms: now - 1000 },
+    ],
+    profile: "acestep-v15-turbo + acestep-5Hz-lm-0.6B",
+    license: "MIT",
+    supported_kinds: ["song", "instrumental", "cover", "repaint", "continue"],
+    unsupported_kinds: ["vocal_to_bgm"],
+    max_duration_seconds: 300,
+    min_vram_gib: 6,
+  };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback() { return 1; },
@@ -153,6 +165,8 @@ const mockSource = `
         case "p6_remove_domain": p6.domains = p6.domains.filter((value) => value !== args.value); return null;
         case "p6_add_app": if (!p6.apps.includes(args.value)) p6.apps.push(args.value); return args.value;
         case "p6_remove_app": p6.apps = p6.apps.filter((value) => value !== args.value); return null;
+        case "p7_music_overview": return music;
+        case "p7_music_inputs": return [];
         default: return [];
       }
     },
@@ -335,6 +349,16 @@ try {
   await waitFor("Boolean(document.querySelector('.pc-result.completed'))", 5000);
   check(await evaluate("document.querySelector('.pc-result.completed')?.textContent?.includes('Действие выполнено и проверено')"), "P6 confirmation flow did not show a verified result.");
   await capture("ui-g-p6-control");
+
+  await viewport(1366, 768);
+  await setStorage({ "uaw-locale": "ru", "uaw-theme": "dark", "uaw-advanced": "1" });
+  await reload();
+  await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.includes('Музыка и аудио'))?.click()");
+  await waitFor("Boolean(document.querySelector('.music-studio'))");
+  const musicLayout = await inspectLayout();
+  check(musicLayout.documentWidth <= 1366 && musicLayout.overflow.length === 0 && musicLayout.clipped.length === 0, "P7 music screen overflows: " + JSON.stringify(musicLayout));
+  check(await evaluate("document.querySelectorAll('.music-job').length === 1 && document.querySelector('.music-studio')?.textContent?.includes('ACE-Step 1.5') && document.querySelector('.music-studio')?.textContent?.includes('Только локально')"), "P7 music screen did not render engine and job status.");
+  await capture("ui-g-p7-music");
 
   await viewport(1366, 768);
   await setStorage({ "uaw-locale": "ru", "uaw-theme": "light", "uaw-advanced": "0" });

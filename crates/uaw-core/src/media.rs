@@ -183,6 +183,100 @@ impl FfmpegService {
         Ok(json!({"frames":count,"directory":input.destination_directory}))
     }
 
+    /// Exports an audio artifact to MP3, OGG, FLAC or WAV and makes sure the
+    /// result is really decodable. The destination is written inside the
+    /// UAW media root chosen by Rust Core.
+    pub fn export_audio(
+        &self,
+        source: &str,
+        destination: &str,
+        format: &str,
+        title: Option<&str>,
+    ) -> Result<Value, String> {
+        let executable = self.require()?;
+        let source_path = self.resolve_existing(source)?;
+        let destination_path = self.resolve_output(destination)?;
+        if let Some(parent) = destination_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("create audio export directory: {error}"))?;
+        }
+        let codec: Vec<&str> = match format {
+            "mp3" => vec!["-c:a", "libmp3lame", "-b:a", "192k"],
+            "ogg" => vec!["-c:a", "libvorbis", "-q:a", "5"],
+            "flac" => vec!["-c:a", "flac"],
+            "wav" => vec!["-c:a", "pcm_s16le"],
+            _ => return Err("audio export format must be mp3, ogg, flac or wav".to_owned()),
+        };
+        let mut args = vec![
+            "-hide_banner".to_owned(),
+            "-y".to_owned(),
+            "-i".to_owned(),
+            source_path.to_string_lossy().into_owned(),
+            "-vn".to_owned(),
+            "-map_metadata".to_owned(),
+            "-1".to_owned(),
+        ];
+        if let Some(title) = title.map(str::trim).filter(|value| !value.is_empty()) {
+            let safe_title: String = title
+                .chars()
+                .filter(|ch| *ch != '\0' && *ch != '\r' && *ch != '\n')
+                .take(160)
+                .collect();
+            args.push("-metadata".to_owned());
+            args.push(format!("title={safe_title}"));
+            args.push("-metadata".to_owned());
+            args.push("artist=UAW".to_owned());
+        }
+        args.extend(codec.into_iter().map(str::to_owned));
+        args.push(destination_path.to_string_lossy().into_owned());
+        let output = self.run_engine(executable, args, TRANSCODE_TIMEOUT)?;
+        if output.timed_out || !output.status.is_some_and(|status| status.success()) {
+            let _ = fs::remove_file(&destination_path);
+            return Err(format!(
+                "FFmpeg audio export failed: {}",
+                tail_lossy(&output.stderr, 800)
+            ));
+        }
+        // A container extension is not proof of a working export. Decode the
+        // whole file with FFmpeg and publish the artifact only after success.
+        let verify_args = vec![
+            "-hide_banner".to_owned(),
+            "-v".to_owned(),
+            "error".to_owned(),
+            "-xerror".to_owned(),
+            "-i".to_owned(),
+            destination_path.to_string_lossy().into_owned(),
+            "-f".to_owned(),
+            "null".to_owned(),
+            "-".to_owned(),
+        ];
+        let verified = self.run_engine(executable, verify_args, TRANSCODE_TIMEOUT)?;
+        let verified_ok = !verified.timed_out
+            && verified.status.is_some_and(|status| status.success())
+            && verified.stderr.is_empty();
+        if !verified_ok {
+            let _ = fs::remove_file(&destination_path);
+            return Err(format!(
+                "FFmpeg could not decode the exported audio: {}",
+                tail_lossy(&verified.stderr, 800)
+            ));
+        }
+        let bytes = fs::metadata(&destination_path)
+            .map_err(|error| error.to_string())?
+            .len();
+        if bytes == 0 {
+            let _ = fs::remove_file(&destination_path);
+            return Err("FFmpeg produced an empty audio file".to_owned());
+        }
+        Ok(json!({
+            "format": format,
+            "source": source,
+            "destination": destination,
+            "bytes": bytes,
+            "decode_verified": true,
+        }))
+    }
+
     fn require(&self) -> Result<&Path, String> {
         self.executable.as_deref().ok_or_else(|| {
             "FFmpeg не найден в PATH. Установите FFmpeg и повторите операцию.".to_owned()
@@ -247,6 +341,13 @@ fn safe_relative(value: &str) -> Result<PathBuf, String> {
         return Err("media path is empty".to_owned());
     }
     Ok(clean)
+}
+
+fn tail_lossy(bytes: &[u8], limit: usize) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let chars: Vec<char> = text.chars().collect();
+    let start = chars.len().saturating_sub(limit);
+    chars[start..].iter().collect()
 }
 
 #[cfg(test)]

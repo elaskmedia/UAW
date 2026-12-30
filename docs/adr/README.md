@@ -34,3 +34,4 @@
 - [ADR-032](ADR-032-signed-catalog-and-update-checks.md) — подписанный каталог ECDSA P-256, канонический JSON, защита от отката, фоновая проверка и ручная установка обновлений.
 - [ADR-033](ADR-033-setup-center-images-and-offline-distribution.md) — базовый профиль Setup Center, локальные модели изображений и подписанный офлайн-комплект.
 - [ADR-034](ADR-034-pc-control-adapters-and-policy.md) — P6: Playwright и Windows UI Automation, allowlist, подтверждения, журнал и проверка результата.
+- [ADR-035](ADR-035-local-music-acestep.md) — P7: локальная музыка ACE-Step 1.5, multipart-исходники, очередь, провенанс и проверенный экспорт FFmpeg.

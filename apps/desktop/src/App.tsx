@@ -17,6 +17,7 @@ import { LANGUAGES, useI18n } from "./i18n";
 import { Select } from "./Select";
 import { ResponseStyleControl } from "./ResponseStyleControl";
 import { PcControl } from "./PcControl";
+import { MusicStudio } from "./MusicStudio";
 import { playNotificationSound, type NotificationTone } from "./notifications";
 import { useDialogFocus } from "./useDialogFocus";
 import uawLogo from "./assets/uaw-logo.png";
@@ -82,7 +83,7 @@ type Message = {
 
 type GenerationSettings = { temperature: number; max_tokens: number };
 type Attachment = { name: string; text: string };
-type View = "chat" | "providers" | "settings" | "tools" | "documents" | "setup" | "monitor" | "pc";
+type View = "chat" | "providers" | "settings" | "tools" | "documents" | "setup" | "monitor" | "pc" | "music";
 
 type ToolView = { name: string; description: string; permission: string };
 type ToolPermissionMode = "read_only" | "confirm" | "auto_project";
@@ -2372,7 +2373,7 @@ function App() {
               <button className={view === "setup" ? "active" : ""} onClick={() => setView("setup")}><Icon name="setup" />{t("nav.setup")}</button>
               <button className={view === "monitor" ? "active" : ""} onClick={() => setView("monitor")}><Icon name="monitor" />{t("nav.monitor")}</button>
               <button className={view === "pc" ? "active" : ""} onClick={() => setView("pc")}><Icon name="monitor" />{t("nav.pc")}</button>
-              <div className="nav-soon" title={t("nav.soonTitle")}>{t("nav.soonMusic")} <span className="soon-badge">{t("nav.soonBadge")}</span></div>
+              <button className={view === "music" ? "active" : ""} onClick={() => setView("music")}><Icon name="music" />{t("nav.music")}</button>
             </>
           ) : null}
         </nav>
@@ -2397,7 +2398,7 @@ function App() {
 
       <section className="workspace">
         <header className="topbar">
-          <div><span className="topbar-label">{t("top.workspace")}</span><h1>{view === "pc" ? t("nav.pc") : view === "chat" ? (!hasEnabledProvider ? t("view.connectAI") : active?.title ?? t("view.newDialog")) : view === "providers" ? t("view.providers") : view === "tools" ? t("view.tools") : view === "documents" ? t("view.documents") : view === "setup" ? t("view.setup") : view === "monitor" ? t("view.monitor") : t("view.settings")}</h1></div>
+          <div><span className="topbar-label">{t("top.workspace")}</span><h1>{view === "pc" ? t("nav.pc") : view === "music" ? t("nav.music") : view === "chat" ? (!hasEnabledProvider ? t("view.connectAI") : active?.title ?? t("view.newDialog")) : view === "providers" ? t("view.providers") : view === "tools" ? t("view.tools") : view === "documents" ? t("view.documents") : view === "setup" ? t("view.setup") : view === "monitor" ? t("view.monitor") : t("view.settings")}</h1></div>
           <div className="top-actions">
             {active ? <span className={`badge ${active.mode}`}>{active.mode === "local" ? "LOCAL ONLY" : "CLOUD"}</span> : null}
             {advanced ? (
@@ -2798,7 +2799,7 @@ function App() {
           </div>
         ) : null}
 
-        {view === "pc" ? <div className="page-scroll"><PcControl /></div> : view === "tools" ? (
+        {view === "pc" ? <div className="page-scroll"><PcControl /></div> : view === "music" ? <div className="page-scroll"><MusicStudio /></div> : view === "tools" ? (
           <div className="page-scroll">
             <div className="section-heading"><div><h2>{t("tools.title")}</h2><p>{t("tools.subtitle")}</p></div></div>
             <div className="provider-grid">

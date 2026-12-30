@@ -38,6 +38,10 @@ use uaw_core::image_models::{
 use uaw_core::installer::install_ollama;
 use uaw_core::mcp::{McpCallInput, McpServerView, McpService, SaveMcpServerInput};
 use uaw_core::media::{FfmpegService, FrameExtractInput, MediaCapability, MediaConvertInput};
+use uaw_core::music::{
+    MusicAudioInput, MusicCreateInput, MusicJobView, MusicOverview, MusicService,
+};
+use uaw_core::music_engine::{MusicEngine, MusicEngineStatus};
 use uaw_core::offline_packs::{
     export_offline_pack, install_offline_pack,
     offline_pack_candidates as list_offline_pack_candidates, preview_offline_pack,
@@ -190,6 +194,8 @@ struct DesktopState {
     setup_runs: Arc<OfflinePackRegistry>,
     catalog_check_lock: Arc<Mutex<()>>,
     pc_control: Arc<PcControlService>,
+    music: Arc<MusicService>,
+    music_engine: Arc<MusicEngine>,
 }
 
 fn desktop_storage_root(state: &DesktopState) -> Result<std::path::PathBuf, String> {
@@ -1557,6 +1563,77 @@ async fn p6_panic_stop(state: State<'_, DesktopState>) -> Result<usize, String> 
         .map_err(|error| format!("P6 stop worker failed: {error}"))?
 }
 
+#[tauri::command]
+fn p7_music_overview(
+    state: State<'_, DesktopState>,
+    limit: Option<u32>,
+) -> Result<MusicOverview, String> {
+    state.music.overview(limit.unwrap_or(40))
+}
+
+#[tauri::command]
+fn p7_music_jobs(
+    state: State<'_, DesktopState>,
+    limit: Option<u32>,
+) -> Result<Vec<MusicJobView>, String> {
+    state.music.list_jobs(limit.unwrap_or(40))
+}
+
+#[tauri::command]
+fn p7_music_inputs(state: State<'_, DesktopState>) -> Result<Vec<MusicAudioInput>, String> {
+    state.music.list_inputs()
+}
+
+#[tauri::command]
+fn p7_music_import_audio(
+    state: State<'_, DesktopState>,
+    source_path: String,
+) -> Result<MusicAudioInput, String> {
+    state.music.import_audio(&source_path)
+}
+
+#[tauri::command]
+fn p7_music_enqueue(
+    state: State<'_, DesktopState>,
+    input: MusicCreateInput,
+) -> Result<MusicJobView, String> {
+    state.music.enqueue_job(input)
+}
+
+#[tauri::command]
+fn p7_music_cancel(state: State<'_, DesktopState>, id: i64) -> Result<MusicJobView, String> {
+    state.music.cancel_job(id)
+}
+
+#[tauri::command]
+fn p7_music_retry(state: State<'_, DesktopState>, id: i64) -> Result<MusicJobView, String> {
+    state.music.retry_job(id)
+}
+
+#[tauri::command]
+fn p7_music_export(
+    state: State<'_, DesktopState>,
+    id: i64,
+    format: String,
+) -> Result<MusicJobView, String> {
+    state.music.export_job(id, &format)
+}
+
+#[tauri::command]
+fn p7_music_engine_status(state: State<'_, DesktopState>) -> MusicEngineStatus {
+    state.music.engine_status()
+}
+
+#[tauri::command]
+fn p7_music_engine_start(state: State<'_, DesktopState>) -> Result<MusicEngineStatus, String> {
+    state.music.start_engine()
+}
+
+#[tauri::command]
+fn p7_music_engine_stop(state: State<'_, DesktopState>) -> Result<MusicEngineStatus, String> {
+    state.music.stop_engine()
+}
+
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1575,6 +1652,14 @@ pub fn run() {
             let pc_control = Arc::new(PcControlService::open(application.storage_root()).map_err(
                 |error| std::io::Error::other(format!("cannot open P6 control service: {error}")),
             )?);
+            let music_engine = Arc::new(MusicEngine::open(application.storage_root()).map_err(
+                |error| std::io::Error::other(format!("cannot open P7 music engine: {error}")),
+            )?);
+            let music = Arc::new(
+                MusicService::open(application.storage_root(), Arc::clone(&music_engine)).map_err(
+                    |error| std::io::Error::other(format!("cannot open P7 music service: {error}")),
+                )?,
+            );
             let documents = DocumentService::open(application.storage_root()).map_err(|error| {
                 std::io::Error::other(format!("cannot open document service: {error}"))
             })?;
@@ -1618,6 +1703,7 @@ pub fn run() {
             )?);
             let auto_start = Arc::clone(&engines);
             let queue_worker = Arc::clone(&comfy);
+            let music_worker = Arc::clone(&music);
             let recovery_agent = Arc::clone(&agent);
             let catalog_root = application.storage_root().to_path_buf();
             let catalog_source = application.catalog_source_url();
@@ -1643,6 +1729,8 @@ pub fn run() {
                 setup_runs: Arc::new(OfflinePackRegistry::default()),
                 catalog_check_lock,
                 pc_control,
+                music,
+                music_engine,
             });
             recovery_agent.recover_in_background();
             std::thread::Builder::new()
@@ -1653,6 +1741,15 @@ pub fn run() {
                 })
                 .map_err(|error| {
                     std::io::Error::other(format!("cannot start ComfyUI queue worker: {error}"))
+                })?;
+            std::thread::Builder::new()
+                .name("uaw-music-queue".to_owned())
+                .spawn(move || loop {
+                    let _ = music_worker.process_queue_once();
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                })
+                .map_err(|error| {
+                    std::io::Error::other(format!("cannot start music queue worker: {error}"))
                 })?;
             std::thread::spawn(move || {
                 let _ = auto_start.start_comfyui();
@@ -1805,6 +1902,17 @@ pub fn run() {
             p6_wait_text,
             p6_close_session,
             p6_panic_stop,
+            p7_music_overview,
+            p7_music_jobs,
+            p7_music_inputs,
+            p7_music_import_audio,
+            p7_music_enqueue,
+            p7_music_cancel,
+            p7_music_retry,
+            p7_music_export,
+            p7_music_engine_status,
+            p7_music_engine_start,
+            p7_music_engine_stop,
         ]);
     let app = builder
         .build(tauri::generate_context!())
@@ -1813,6 +1921,7 @@ pub fn run() {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
             let state = app_handle.state::<DesktopState>();
             state.engines.shutdown();
+            state.music_engine.shutdown();
             if let Ok(mut application) = state.core.lock() {
                 let _ = application.shutdown();
             };
