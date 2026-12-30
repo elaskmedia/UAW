@@ -38,6 +38,7 @@ type ComponentState = { id: string; installed: boolean; present: boolean; versio
 type ComponentAction = "install" | "repair" | "update" | "rollback";
 type CatalogUpdate = { id: string; name: string; current_version: string | null; available_version: string; size_bytes: number };
 type CatalogStatus = { source_configured: boolean; source_url: string | null; active_source: string; catalog_version: number; generated_at: string | null; checked_at_unix_ms: number | null; last_error: string | null; updates: CatalogUpdate[] };
+type StorageLocationView = { active_root: string; program_dir: string; settings_file: string; manual_root: string | null; pending_root: string; source: "portable" | "legacy" | "manual" | "environment"; legacy_root: string | null; restart_required: boolean; warning: string | null };
 type CatalogCheckResult = { changed: boolean; catalog_version: number; generated_at: string; checked_at_unix_ms: number; updates: CatalogUpdate[] };
 
 const catalogErrorKey = (reason: unknown) => {
@@ -484,6 +485,7 @@ function App() {
   const [componentCatalog, setComponentCatalog] = useState<ComponentSpec[]>([]);
   const [componentStates, setComponentStates] = useState<ComponentState[]>([]);
   const [catalogStatus, setCatalogStatus] = useState<CatalogStatus | null>(null);
+  const [storageLocation, setStorageLocation] = useState<StorageLocationView | null>(null);
   const [componentChoice, setComponentChoice] = useState<Record<string, string>>({});
   const [componentBusy, setComponentBusy] = useState<string | null>(null);
   const [componentBusyAction, setComponentBusyAction] = useState<ComponentAction | null>(null);
@@ -816,6 +818,7 @@ function App() {
     if (view === "settings") {
       void refreshBackups();
       void invoke<CatalogStatus>("p5_catalog_status").then(setCatalogStatus).catch(() => undefined);
+      void invoke<StorageLocationView>("storage_location_view").then(setStorageLocation).catch(() => setStorageLocation(null));
     }
     if (view === "setup") {
       void refreshSetupCenter();
@@ -1494,6 +1497,39 @@ function App() {
       setNotice(t("permissions.saved"));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
+  }
+
+  async function saveStorageLocation(path: string | null) {
+    if (busyAction !== null) return;
+    setBusyAction("storage-location"); setError(null); setNotice(null);
+    try {
+      const updated = await invoke<StorageLocationView>("storage_location_set", { path });
+      setStorageLocation(updated);
+      setNotice(t("storage.savedText"));
+      notify("success", t("storage.savedTitle"));
+    } catch (reason) { setError(`${t("storage.errorTitle")} ${String(reason)}`); }
+    finally { setBusyAction(null); }
+  }
+
+  async function chooseStorageLocation() {
+    if (busyAction !== null || !storageLocation) return;
+    try {
+      const selected = await open({
+        title: t("storage.chooseTitle"),
+        multiple: false,
+        directory: true,
+        defaultPath: storageLocation.manual_root ?? storageLocation.pending_root,
+      });
+      if (typeof selected !== "string") return;
+      await saveStorageLocation(selected);
+    } catch (reason) { setError(`${t("storage.errorTitle")} ${String(reason)}`); }
+  }
+
+  async function restartForStorageLocation() {
+    if (busyAction !== null) return;
+    setBusyAction("storage-location"); setError(null); setNotice(null);
+    try { await invoke("storage_location_restart"); }
+    catch (reason) { setBusyAction(null); setError(`${t("storage.restartFailed")} ${String(reason)}`); }
   }
 
   async function invokeTool() {
@@ -2697,6 +2733,33 @@ function App() {
                 <div><h2>{t("language.settingsTitle")}</h2><p>{t("language.settingsText")}</p></div>
                 <div className="language-control"><Icon name="language" size={17} /><Select ariaLabel={t("language.label")} value={locale} options={LANGUAGES.map((item) => ({ value: item.code, label: item.nativeName }))} onChange={(value) => setLocale(value as typeof locale)} /></div>
               </div>
+            </div>
+            <div className="panel narrow storage-location-panel">
+              <div className="section-heading">
+                <div><h2>{t("storage.title")}</h2><p>{t("storage.text")}</p></div>
+                {storageLocation ? <span className="status-pill">{t(`storage.source.${storageLocation.source}`)}</span> : null}
+              </div>
+              {!storageLocation ? <p className="music-hint">{t("storage.loading")}</p> : (
+                <>
+                  <dl className="music-facts storage-facts">
+                    <div><dt>{t("storage.activeLabel")}</dt><dd data-storage="active-root">{storageLocation.active_root}</dd></div>
+                    <div><dt>{t("storage.defaultLabel")}</dt><dd>{storageLocation.program_dir}</dd></div>
+                    <div><dt>{t("storage.manualLabel")}</dt><dd>{storageLocation.manual_root ?? t("storage.manualNone")}</dd></div>
+                    {storageLocation.restart_required ? <div><dt>{t("storage.pendingLabel")}</dt><dd>{storageLocation.pending_root}</dd></div> : null}
+                  </dl>
+                  {storageLocation.warning ? <p className="music-job-error" role="alert">{storageLocation.warning}</p> : null}
+                  {storageLocation.source === "legacy" ? <p className="music-hint">{t("storage.legacyHint")}</p> : null}
+                  {storageLocation.source === "environment" ? <p className="music-hint">{t("storage.envHint")}</p> : null}
+                  {storageLocation.restart_required ? <p className="music-hint" role="status"><strong>{t("storage.restartNotice")}</strong></p> : null}
+                  <p className="music-hint">{t("storage.hint")}</p>
+                  <div className="form-actions">
+                    <button className="secondary" type="button" disabled={busyAction !== null || storageLocation.source === "environment"} onClick={() => void chooseStorageLocation()}>{busyAction === "storage-location" ? t("storage.saving") : t("storage.choose")}</button>
+                    {storageLocation.manual_root ? <button className="secondary" type="button" disabled={busyAction !== null || storageLocation.source === "environment"} onClick={() => void saveStorageLocation(null)}>{t("storage.reset")}</button> : null}
+                    {storageLocation.source === "legacy" ? <button className="secondary" type="button" disabled={busyAction !== null} onClick={() => void saveStorageLocation(storageLocation.program_dir)}>{t("storage.useProgram")}</button> : null}
+                    {storageLocation.restart_required ? <button className="primary" type="button" disabled={busyAction !== null} onClick={() => void restartForStorageLocation()}>{t("storage.restartNow")}</button> : null}
+                  </div>
+                </>
+              )}
             </div>
             <div className="panel narrow appearance-panel">
               <div className="section-heading">

@@ -157,6 +157,7 @@ const mockSource = `
     media: { available: true, executable: "ffmpeg.exe", version: "ffmpeg version 9.0.2" },
   };
   const plateValidation = { kind: "parametric", units: "mm", vertices: 452, faces: 904, watertight: true, is_volume: true, degenerate_faces: 0, euler_number: 2, mesh_volume_mm3: 19452.79, brep_volume_mm3: 19452.8, extents_mm: [80, 50, 5], expected_extents_mm: [80, 50, 5], step_solids: 1, step_volume_mm3: 19452.8, step_valid: true, tolerance_mm: 0.15, volume_tolerance_ratio: 0.01 };
+  let storageLocation = { active_root: "D:/UAW", program_dir: "D:/UAW", settings_file: "D:/UAW/config/uaw.json", manual_root: null, pending_root: "D:/UAW", source: "portable", legacy_root: null, restart_required: false, warning: null };
   const cad = {
     engines: [
       { id: "blender", name: "Blender", role: "Конвертация STL, OBJ и GLB в изолированном процессе", license: "GPL-3.0", required_version: "4.5.12", installed: true, compatible: true, version: "4.5.12", detail: "Blender 4.5.12 готов: конвертация выполняется в restricted-песочнице.", executable: "C:\\\\Users\\\\mock\\\\UAW\\\\engines\\\\blender\\\\blender.exe" },
@@ -213,6 +214,13 @@ const mockSource = `
         case "p8_video_inputs": return [];
         case "p9_cad_overview": return cad;
         case "p9_cad_inputs": return [];
+        case "storage_location_view": return storageLocation;
+        case "storage_location_set": {
+          const root = args?.path ?? storageLocation.program_dir;
+          storageLocation = { ...storageLocation, manual_root: args?.path ?? null, pending_root: root, source: args?.path ? "manual" : "portable", restart_required: root !== storageLocation.active_root, warning: null };
+          return storageLocation;
+        }
+        case "storage_location_restart": return null;
         default: return [];
       }
     },
@@ -493,6 +501,8 @@ try {
   await reload();
   await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.includes('Настройки'))?.click()");
   await waitFor("Boolean(document.querySelector('.appearance-panel'))");
+  await waitFor("Boolean(document.querySelector('.storage-location-panel .storage-facts'))");
+  check(await evaluate("document.querySelector('.storage-location-panel [data-storage=active-root]')?.textContent === 'D:/UAW' && document.querySelector('.storage-location-panel')?.textContent?.includes('Папка программы') && !document.querySelector('.storage-location-panel')?.textContent?.includes('Перезапустить UAW')"), "Storage location panel did not show the portable default without a restart prompt.");
   const appearanceLayout = await inspectLayout();
   check(appearanceLayout.documentWidth <= 1366 && appearanceLayout.overflow.length === 0 && appearanceLayout.sidebarOverflowX <= 1, "Appearance settings panel overflows: " + JSON.stringify(appearanceLayout));
   await capture("ui-g-settings-light");

@@ -30,6 +30,7 @@ pub mod runtime;
 pub mod secrets;
 pub mod security;
 pub mod setup_center;
+pub mod storage_location;
 pub mod system_monitor;
 pub mod tools;
 pub mod video;
@@ -70,12 +71,17 @@ impl P0Application {
         let config_path = std::env::var_os("UAW_CONFIG")
             .map(PathBuf::from)
             .unwrap_or_else(|| default_root.join("config").join("uaw.json"));
-        let app_config = if config_path.exists() {
+        let mut app_config = if config_path.exists() {
             AppConfig::load(&config_path)
                 .map_err(|error| format!("configuration error: {error}"))?
         } else {
             AppConfig::default()
         };
+        // Корень данных уже определён резолвером (портативная раскладка,
+        // прежняя папка, ручной выбор из настроек или UAW_DATA_ROOT).
+        // storage_root во внутреннем конфиге не должен уводить запуск
+        // в другую папку, иначе выбор из настроек терялся бы после перезапуска.
+        app_config.storage_root = Some(default_root.clone());
         let config = app_config
             .validate(default_root)
             .map_err(|error| format!("configuration validation error: {error}"))?;
@@ -236,15 +242,5 @@ impl P0Application {
 }
 
 pub fn default_data_root() -> Result<PathBuf, String> {
-    if let Some(root) = std::env::var_os("UAW_DATA_ROOT") {
-        let root = PathBuf::from(root);
-        if !root.is_absolute() {
-            return Err("UAW_DATA_ROOT must be an absolute path".to_owned());
-        }
-        return Ok(root);
-    }
-    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-        return Ok(Path::new(&local_app_data).join("UAW"));
-    }
-    Err("LOCALAPPDATA or UAW_DATA_ROOT is required".to_owned())
+    crate::storage_location::resolve_storage_location().map(|location| location.root)
 }

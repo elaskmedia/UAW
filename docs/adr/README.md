@@ -37,3 +37,4 @@
 - [ADR-035](ADR-035-local-music-acestep.md) — P7: локальная музыка ACE-Step 1.5, multipart-исходники, очередь, провенанс и проверенный экспорт FFmpeg.
 - [ADR-036](ADR-036-local-video-wan22.md) — P8: локальное видео Wan2.2 TI2V-5B в нативном workflow ComfyUI, сохраняемая очередь, провенанс и проверенный экспорт MP4 через FFmpeg.
 - [ADR-037](ADR-037-local-3d-cad-cadquery-blender-freecad.md) — P9: локальные 3D/CAD-задания, шаблоны CadQuery, конвертация Blender и экспорт FreeCADCmd в restricted sandbox, проверка геометрии trimesh до публикации, очередь и артефакты.
+- [ADR-038](ADR-038-portable-data-location-and-settings.md) — расположение данных по умолчанию рядом с программой UAW, ручной выбор папки в настройках с применением после перезапуска, сохранение прежней папки `%LOCALAPPDATA%\UAW` до переноса данных.

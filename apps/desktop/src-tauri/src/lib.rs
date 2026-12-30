@@ -477,6 +477,34 @@ fn backup_restart(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn storage_location_view(
+    state: State<'_, DesktopState>,
+) -> Result<uaw_core::storage_location::StorageLocationView, String> {
+    let active_root = desktop_storage_root(&state)?;
+    uaw_core::storage_location::storage_location_view(&active_root)
+}
+
+#[tauri::command]
+fn storage_location_set(
+    state: State<'_, DesktopState>,
+    path: Option<String>,
+) -> Result<uaw_core::storage_location::StorageLocationView, String> {
+    let requested = path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from);
+    uaw_core::storage_location::save_storage_root_override(requested.as_deref())?;
+    let active_root = desktop_storage_root(&state)?;
+    uaw_core::storage_location::storage_location_view(&active_root)
+}
+
+#[tauri::command]
+fn storage_location_restart(app: tauri::AppHandle) -> Result<(), String> {
+    app.restart();
+}
+
+#[tauri::command]
 fn p0_status(state: State<'_, DesktopState>) -> Result<P0Status, String> {
     let mut application = state
         .core
@@ -2190,6 +2218,9 @@ pub fn run() {
             backup_stage_restore,
             backup_take_notice,
             backup_restart,
+            storage_location_view,
+            storage_location_set,
+            storage_location_restart,
             offline_pack_export,
             offline_pack_candidates,
             offline_pack_preview,
