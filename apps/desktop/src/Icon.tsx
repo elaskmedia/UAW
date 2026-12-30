@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 export type IconName =
   | "chat" | "models" | "settings" | "tools" | "documents"
   | "monitor" | "setup" | "support" | "info" | "help" | "sun" | "moon" | "language"
-  | "file" | "folder" | "backup" | "export" | "import" | "lock" | "music";
+  | "file" | "folder" | "backup" | "export" | "import" | "lock" | "music" | "video";
 
 const paths: Record<IconName, ReactNode> = {
   chat: <><path d="M5 5.5h14v10H9l-4 3v-13Z"/><path d="M8.5 9.5h7M8.5 12.5h4"/></>,
@@ -26,6 +26,7 @@ const paths: Record<IconName, ReactNode> = {
   import: <><path d="M12 4v11M8 11l4 4 4-4"/><path d="M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></>,
   lock: <><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10M12 14v2.5"/></>,
   music: <><path d="M9 18V6l10-2v12"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="16" r="2"/></>,
+  video: <><rect x="3.5" y="6" width="13" height="12" rx="2"/><path d="m16.5 10 4-2v8l-4-2z"/></>,
 };
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {

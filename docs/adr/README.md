@@ -35,3 +35,4 @@
 - [ADR-033](ADR-033-setup-center-images-and-offline-distribution.md) — базовый профиль Setup Center, локальные модели изображений и подписанный офлайн-комплект.
 - [ADR-034](ADR-034-pc-control-adapters-and-policy.md) — P6: Playwright и Windows UI Automation, allowlist, подтверждения, журнал и проверка результата.
 - [ADR-035](ADR-035-local-music-acestep.md) — P7: локальная музыка ACE-Step 1.5, multipart-исходники, очередь, провенанс и проверенный экспорт FFmpeg.
+- [ADR-036](ADR-036-local-video-wan22.md) — P8: локальное видео Wan2.2 TI2V-5B в нативном workflow ComfyUI, сохраняемая очередь, провенанс и проверенный экспорт MP4 через FFmpeg.

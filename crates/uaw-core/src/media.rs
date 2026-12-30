@@ -277,6 +277,177 @@ impl FfmpegService {
         }))
     }
 
+    /// Encodes a loopback-generated video to a broadly compatible MP4,
+    /// decodes every frame back with FFmpeg and extracts stream facts with
+    /// FFprobe. A file is reported as an export only after both checks pass.
+    pub fn export_mp4(
+        &self,
+        source: &str,
+        destination: &str,
+        title: Option<&str>,
+    ) -> Result<Value, String> {
+        let executable = self.require()?;
+        let source_path = self.resolve_existing(source)?;
+        let destination_path = self.resolve_output(destination)?;
+        if destination_path
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_none_or(|extension| !extension.eq_ignore_ascii_case("mp4"))
+        {
+            return Err("video export destination must end with .mp4".to_owned());
+        }
+        if let Some(parent) = destination_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("create video export directory: {error}"))?;
+        }
+        let mut args = vec![
+            "-hide_banner".to_owned(),
+            "-y".to_owned(),
+            "-i".to_owned(),
+            source_path.to_string_lossy().into_owned(),
+            "-map".to_owned(),
+            "0:v:0".to_owned(),
+            "-an".to_owned(),
+            "-map_metadata".to_owned(),
+            "-1".to_owned(),
+            "-c:v".to_owned(),
+            "libx264".to_owned(),
+            "-preset".to_owned(),
+            "medium".to_owned(),
+            "-crf".to_owned(),
+            "18".to_owned(),
+            "-pix_fmt".to_owned(),
+            "yuv420p".to_owned(),
+            "-movflags".to_owned(),
+            "+faststart".to_owned(),
+        ];
+        if let Some(title) = title.map(str::trim).filter(|value| !value.is_empty()) {
+            let safe_title: String = title
+                .chars()
+                .filter(|ch| *ch != '\0' && *ch != '\r' && *ch != '\n')
+                .take(160)
+                .collect();
+            args.push("-metadata".to_owned());
+            args.push(format!("title={safe_title}"));
+            args.push("-metadata".to_owned());
+            args.push("artist=UAW".to_owned());
+        }
+        args.push(destination_path.to_string_lossy().into_owned());
+        let output = self.run_engine(executable, args, TRANSCODE_TIMEOUT)?;
+        if output.timed_out || !output.status.is_some_and(|status| status.success()) {
+            let _ = fs::remove_file(&destination_path);
+            return Err(format!(
+                "FFmpeg MP4 export failed: {}",
+                tail_lossy(&output.stderr, 800)
+            ));
+        }
+        let verify_args = vec![
+            "-hide_banner".to_owned(),
+            "-v".to_owned(),
+            "error".to_owned(),
+            "-xerror".to_owned(),
+            "-i".to_owned(),
+            destination_path.to_string_lossy().into_owned(),
+            "-f".to_owned(),
+            "null".to_owned(),
+            "-".to_owned(),
+        ];
+        let verified = self.run_engine(executable, verify_args, TRANSCODE_TIMEOUT)?;
+        let verified_ok = !verified.timed_out
+            && verified.status.is_some_and(|status| status.success())
+            && verified.stderr.is_empty();
+        if !verified_ok {
+            let _ = fs::remove_file(&destination_path);
+            return Err(format!(
+                "FFmpeg could not decode the exported video: {}",
+                tail_lossy(&verified.stderr, 800)
+            ));
+        }
+        let probe = match self.probe_video_path(&destination_path) {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = fs::remove_file(&destination_path);
+                return Err(error);
+            }
+        };
+        let bytes = fs::metadata(&destination_path)
+            .map_err(|error| error.to_string())?
+            .len();
+        if bytes == 0 {
+            let _ = fs::remove_file(&destination_path);
+            return Err("FFmpeg produced an empty video file".to_owned());
+        }
+        Ok(json!({
+            "format": "mp4",
+            "source": source,
+            "destination": destination,
+            "bytes": bytes,
+            "decode_verified": true,
+            "probe": probe,
+        }))
+    }
+
+    /// Probes a video artifact through FFprobe from the same trusted FFmpeg
+    /// distribution. Only relative paths below the UAW media root are accepted.
+    pub fn probe_video(&self, source: &str) -> Result<Value, String> {
+        let path = self.resolve_existing(source)?;
+        self.probe_video_path(&path)
+    }
+
+    fn probe_video_path(&self, path: &Path) -> Result<Value, String> {
+        let executable = self.require()?;
+        let name = if executable
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.eq_ignore_ascii_case("exe"))
+        {
+            "ffprobe.exe"
+        } else {
+            "ffprobe"
+        };
+        let ffprobe = executable.with_file_name(name);
+        if !ffprobe.is_file() {
+            return Err(format!(
+                "FFprobe не найден рядом с FFmpeg: {}",
+                ffprobe.to_string_lossy()
+            ));
+        }
+        let args = vec![
+            "-v".to_owned(),
+            "error".to_owned(),
+            "-select_streams".to_owned(),
+            "v:0".to_owned(),
+            "-show_entries".to_owned(),
+            "stream=codec_name,width,height,pix_fmt,r_frame_rate,nb_frames:format=duration,format_name".to_owned(),
+            "-of".to_owned(),
+            "json".to_owned(),
+            path.to_string_lossy().into_owned(),
+        ];
+        let output = self.run_engine(&ffprobe, args, CAPABILITY_TIMEOUT)?;
+        if output.timed_out || !output.status.is_some_and(|status| status.success()) {
+            return Err(format!(
+                "FFprobe failed: {}",
+                tail_lossy(&output.stderr, 500)
+            ));
+        }
+        let value: Value = serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("invalid FFprobe JSON: {error}"))?;
+        let stream = value
+            .pointer("/streams/0")
+            .ok_or_else(|| "FFprobe found no video stream".to_owned())?;
+        let width = stream.get("width").and_then(Value::as_u64).unwrap_or(0);
+        let height = stream.get("height").and_then(Value::as_u64).unwrap_or(0);
+        let duration = value
+            .pointer("/format/duration")
+            .and_then(Value::as_str)
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        if width == 0 || height == 0 || !duration.is_finite() || duration <= 0.0 {
+            return Err("FFprobe returned incomplete video stream information".to_owned());
+        }
+        Ok(value)
+    }
+
     fn require(&self) -> Result<&Path, String> {
         self.executable.as_deref().ok_or_else(|| {
             "FFmpeg не найден в PATH. Установите FFmpeg и повторите операцию.".to_owned()

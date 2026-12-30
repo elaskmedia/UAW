@@ -31,6 +31,7 @@ pub mod security;
 pub mod setup_center;
 pub mod system_monitor;
 pub mod tools;
+pub mod video;
 
 use crate::config::{AppConfig, ValidatedConfig};
 use crate::db::Database;

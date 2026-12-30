@@ -187,6 +187,16 @@ pub const MIGRATIONS: &[Migration] = &[
         CREATE INDEX idx_comfy_jobs_prompt ON comfy_jobs(prompt_id);
     "#,
     },
+    Migration {
+        version: 8,
+        name: "comfy_job_kinds_and_provenance",
+        sql: r#"
+        ALTER TABLE comfy_jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'image';
+        ALTER TABLE comfy_jobs ADD COLUMN parameters_json TEXT;
+        ALTER TABLE comfy_jobs ADD COLUMN provenance_json TEXT;
+        CREATE INDEX idx_comfy_jobs_kind_status ON comfy_jobs(kind, status, id);
+    "#,
+    },
 ];
 
 pub struct Database {

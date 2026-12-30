@@ -136,6 +136,19 @@ const mockSource = `
     max_duration_seconds: 300,
     min_vram_gib: 6,
   };
+  const video = {
+    overview: {
+      profile: "Wan2.2 TI2V-5B FP16 · ComfyUI 0.49.0",
+      workflow: "native-wan22-ti2v-5b-v1",
+      license: "Apache-2.0",
+      supported_kinds: ["text_to_video", "image_to_video"],
+      unsupported_kinds: ["video_extension", "audio_generation"],
+      model: { recommended_id: "wan22-ti2v-5b-fp16", models: [{ id: "wan22-ti2v-5b-fp16", name: "Wan2.2 TI2V-5B FP16", description: "Нативный workflow ComfyUI для текста и изображения в видео.", homepage: "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged", license: "Apache-2.0", min_ram_bytes: 17179869184, min_vram_bytes: 7864320000, recommended_width: 512, recommended_height: 512, default_frames: 25, default_fps: 24, size_bytes: 18144966705, installed: true, integrity: "ok", compatible: true, resource_state: "ready", resource_note: "Видеопамяти 7,8 ГБ достаточно для штатного offload.", files: [{ role: "diffusion", label: "Диффузионная модель Wan2.2 TI2V-5B", file_name: "wan2.2_ti2v_5B_fp16.safetensors", sha256: "456f901338bd9ead", size_bytes: 9999658848, installed: true, integrity: "ok" }, { role: "vae", label: "VAE Wan2.2", file_name: "wan2.2_vae.safetensors", sha256: "e40321bd36b97099", size_bytes: 1409400960, installed: true, integrity: "ok" }, { role: "text_encoder", label: "Текстовый энкодер UMT5 XXL FP8", file_name: "umt5_xxl_fp8_e4m3fn_scaled.safetensors", sha256: "c3355d30191f1f06", size_bytes: 6735906897, installed: true, integrity: "ok" }] }] },
+      jobs: [{ id: 52, label: "Wan2.2 TI2V-5B FP16 · 512×512 · 25 кадр. · 20 шаг.", kind: "video", status: "completed", prompt_id: "mock-video", parameters: { kind: "text_to_video", prompt: "Красный бумажный кораблик плывёт по луже", negative_prompt: "", width: 512, height: 512, fps: 24, frames: 25, steps: 20, cfg_scale: 5, seed: 42, source_image: null }, provenance: { model_name: "Wan2.2 TI2V-5B FP16", engine: { name: "ComfyUI", version: "0.49.0" }, workflow_sha256: "abcdef0123456789abcdef0123456789", license: "Apache-2.0", local_only: true, models: [{ role: "diffusion", file_name: "wan2.2_ti2v_5B_fp16.safetensors", sha256: "456f901338bd9ead" }] }, outputs: { files: [{ relative_path: "media/comfy/mock-video/47/UAW/video_00001_.webm", content_type: "video/webm", bytes: 1250000, node_id: "47" }], exports: [{ format: "mp4", relative_path: "media/video/jobs/52/export.mp4", bytes: 930000, decode_verified: true, probe: { streams: [{ codec_name: "h264", width: 512, height: 512, nb_frames: "25" }], format: { duration: "1.041667" } } }] }, error: null, attempts: 1, created_at_unix_ms: now - 5000, started_at_unix_ms: now - 4500, finished_at_unix_ms: now - 1000, updated_at_unix_ms: now - 1000 }],
+    },
+    engine: { id: "comfyui", lifecycle: "running", installed: true, executable: null, endpoint: "http://127.0.0.1:8188", pid: 1234, started_at_unix_ms: now - 6000, detail: "Локальный ComfyUI готов.", log_tail: [] },
+    media: { available: true, executable: "ffmpeg.exe", version: "ffmpeg version 9.0.2" },
+  };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback() { return 1; },
@@ -167,6 +180,8 @@ const mockSource = `
         case "p6_remove_app": p6.apps = p6.apps.filter((value) => value !== args.value); return null;
         case "p7_music_overview": return music;
         case "p7_music_inputs": return [];
+        case "p8_video_overview": return video;
+        case "p8_video_inputs": return [];
         default: return [];
       }
     },
@@ -359,6 +374,16 @@ try {
   check(musicLayout.documentWidth <= 1366 && musicLayout.overflow.length === 0 && musicLayout.clipped.length === 0, "P7 music screen overflows: " + JSON.stringify(musicLayout));
   check(await evaluate("document.querySelectorAll('.music-job').length === 1 && document.querySelector('.music-studio')?.textContent?.includes('ACE-Step 1.5') && document.querySelector('.music-studio')?.textContent?.includes('Только локально')"), "P7 music screen did not render engine and job status.");
   await capture("ui-g-p7-music");
+
+  await viewport(1366, 768);
+  await setStorage({ "uaw-locale": "ru", "uaw-theme": "dark", "uaw-advanced": "1" });
+  await reload();
+  await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.trim() === 'Видео')?.click()");
+  await waitFor("Boolean(document.querySelector('.video-studio .music-job'))");
+  const videoLayout = await inspectLayout();
+  check(videoLayout.documentWidth <= 1366 && videoLayout.overflow.length === 0 && videoLayout.clipped.length === 0, "P8 video screen overflows: " + JSON.stringify(videoLayout));
+  check(await evaluate("document.querySelectorAll('.video-studio .music-job').length === 1 && document.querySelector('.video-studio')?.textContent?.includes('Wan2.2 TI2V-5B') && document.querySelector('.video-studio')?.textContent?.includes('Только локально') && document.querySelector('.video-studio')?.textContent?.includes('export.mp4')"), "P8 video screen did not render model, engine and verified export.");
+  await capture("ui-g-p8-video");
 
   await viewport(1366, 768);
   await setStorage({ "uaw-locale": "ru", "uaw-theme": "light", "uaw-advanced": "0" });

@@ -68,6 +68,10 @@ use uaw_core::system_monitor::{sample_system_load, ServerMonitorInput, SystemLoa
 use uaw_core::tools::{
     InvokeToolInput, ToolAuditView, ToolGateway, ToolOutcome, ToolPermissionMode, ToolView,
 };
+use uaw_core::video::{
+    download_model as download_video_model, remove_model as remove_video_model, VideoCreateInput,
+    VideoImageInput, VideoModelDownloadResult, VideoService,
+};
 use uaw_core::{P0Application, P0Status};
 use zeroize::Zeroize;
 
@@ -196,6 +200,8 @@ struct DesktopState {
     pc_control: Arc<PcControlService>,
     music: Arc<MusicService>,
     music_engine: Arc<MusicEngine>,
+    video: Arc<VideoService>,
+    video_downloads: Arc<OfflinePackRegistry>,
 }
 
 fn desktop_storage_root(state: &DesktopState) -> Result<std::path::PathBuf, String> {
@@ -1634,6 +1640,120 @@ fn p7_music_engine_stop(state: State<'_, DesktopState>) -> Result<MusicEngineSta
     state.music.stop_engine()
 }
 
+#[tauri::command]
+async fn p8_video_overview(
+    state: State<'_, DesktopState>,
+    limit: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    let engine = state.engines.refresh_comfy_status();
+    let media = state.media.capability();
+    let service = Arc::clone(&state.video);
+    let overview = tauri::async_runtime::spawn_blocking(move || {
+        let hardware = detect_hardware();
+        service.overview(limit.unwrap_or(40), Some(&hardware))
+    })
+    .await
+    .map_err(|error| format!("video overview worker failed: {error}"))??;
+    Ok(json!({"overview":overview,"engine":engine,"media":media}))
+}
+
+#[tauri::command]
+async fn p8_video_model_download(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    model_id: String,
+    operation_id: String,
+) -> Result<VideoModelDownloadResult, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    let registry = Arc::clone(&state.video_downloads);
+    let cancel = registry.register(&operation_id)?;
+    let token = Arc::clone(&cancel);
+    let progress_app = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        download_video_model(&storage_root, &model_id, &token, |progress| {
+            let _ = progress_app.emit("p8-video-model-progress", &progress);
+        })
+    })
+    .await
+    .map_err(|error| format!("video model worker failed: {error}"))?;
+    registry.release(&operation_id, &cancel);
+    result
+}
+
+#[tauri::command]
+fn p8_video_model_download_cancel(state: State<'_, DesktopState>, operation_id: String) -> bool {
+    state.video_downloads.cancel(&operation_id)
+}
+
+#[tauri::command]
+async fn p8_video_model_remove(
+    state: State<'_, DesktopState>,
+    model_id: String,
+) -> Result<(), String> {
+    let storage_root = desktop_storage_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || remove_video_model(&storage_root, &model_id))
+        .await
+        .map_err(|error| format!("video model worker failed: {error}"))?
+}
+
+#[tauri::command]
+fn p8_video_inputs(state: State<'_, DesktopState>) -> Result<Vec<VideoImageInput>, String> {
+    state.video.list_inputs()
+}
+
+#[tauri::command]
+async fn p8_video_import_image(
+    state: State<'_, DesktopState>,
+    source_path: String,
+) -> Result<VideoImageInput, String> {
+    let service = Arc::clone(&state.video);
+    tauri::async_runtime::spawn_blocking(move || service.import_image(&source_path))
+        .await
+        .map_err(|error| format!("video import worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p8_video_enqueue(
+    state: State<'_, DesktopState>,
+    input: VideoCreateInput,
+) -> Result<ComfyJobView, String> {
+    let service = Arc::clone(&state.video);
+    let job = tauri::async_runtime::spawn_blocking(move || service.enqueue_job(input))
+        .await
+        .map_err(|error| format!("video enqueue worker failed: {error}"))??;
+    let runtime = state.engines.refresh_comfy_status();
+    if runtime.installed && runtime.pid.is_none() && runtime.lifecycle != EngineLifecycle::Starting
+    {
+        let supervisor = Arc::clone(&state.engines);
+        let _ = tauri::async_runtime::spawn_blocking(move || supervisor.start_comfyui()).await;
+    }
+    Ok(job)
+}
+
+#[tauri::command]
+async fn p8_video_cancel(state: State<'_, DesktopState>, id: i64) -> Result<ComfyJobView, String> {
+    let service = Arc::clone(&state.video);
+    tauri::async_runtime::spawn_blocking(move || service.cancel_job(id))
+        .await
+        .map_err(|error| format!("video cancel worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p8_video_retry(state: State<'_, DesktopState>, id: i64) -> Result<ComfyJobView, String> {
+    let service = Arc::clone(&state.video);
+    tauri::async_runtime::spawn_blocking(move || service.retry_job(id))
+        .await
+        .map_err(|error| format!("video retry worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn p8_video_export(state: State<'_, DesktopState>, id: i64) -> Result<ComfyJobView, String> {
+    let service = Arc::clone(&state.video);
+    tauri::async_runtime::spawn_blocking(move || service.export_job(id))
+        .await
+        .map_err(|error| format!("video export worker failed: {error}"))?
+}
+
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1686,6 +1806,16 @@ pub fn run() {
                     |error| std::io::Error::other(format!("cannot open ComfyUI service: {error}")),
                 )?,
             );
+            let video = Arc::new(
+                VideoService::open(
+                    application.storage_root(),
+                    Arc::clone(&comfy),
+                    Arc::clone(&media),
+                )
+                .map_err(|error| {
+                    std::io::Error::other(format!("cannot open P8 video service: {error}"))
+                })?,
+            );
             let engines = Arc::new(
                 EngineSupervisor::open(application.storage_root(), Arc::clone(&comfy)).map_err(
                     |error| {
@@ -1731,6 +1861,8 @@ pub fn run() {
                 pc_control,
                 music,
                 music_engine,
+                video,
+                video_downloads: Arc::new(OfflinePackRegistry::default()),
             });
             recovery_agent.recover_in_background();
             std::thread::Builder::new()
@@ -1913,6 +2045,16 @@ pub fn run() {
             p7_music_engine_status,
             p7_music_engine_start,
             p7_music_engine_stop,
+            p8_video_overview,
+            p8_video_model_download,
+            p8_video_model_download_cancel,
+            p8_video_model_remove,
+            p8_video_inputs,
+            p8_video_import_image,
+            p8_video_enqueue,
+            p8_video_cancel,
+            p8_video_retry,
+            p8_video_export,
         ]);
     let app = builder
         .build(tauri::generate_context!())

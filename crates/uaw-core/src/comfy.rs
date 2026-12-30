@@ -13,8 +13,9 @@ use std::sync::{Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_COMFY_OUTPUTS: usize = 32;
-const MAX_COMFY_OUTPUT_BYTES: u64 = 50 * 1024 * 1024;
-const MAX_COMFY_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_COMFY_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_COMFY_VIDEO_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_COMFY_TOTAL_BYTES: u64 = 768 * 1024 * 1024;
 const MAX_COMFY_JSON_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,8 +37,11 @@ pub struct ComfyOutputCollection {
 pub struct ComfyJobView {
     pub id: i64,
     pub label: String,
+    pub kind: String,
     pub status: String,
     pub prompt_id: Option<String>,
+    pub parameters: Option<Value>,
+    pub provenance: Option<Value>,
     pub outputs: Option<Value>,
     pub error: Option<String>,
     pub attempts: i64,
@@ -140,6 +144,29 @@ impl ComfyService {
         label: Option<&str>,
         workflow: Value,
     ) -> Result<ComfyJobView, String> {
+        self.enqueue_job_with_metadata("image", label, workflow, None, None)
+    }
+
+    /// Добавляет видеошаблон в ту же сохраняемую очередь и хранит параметры
+    /// запроса и провенанс отдельно от JSON workflow.
+    pub fn enqueue_video_job(
+        &self,
+        label: Option<&str>,
+        workflow: Value,
+        parameters: Value,
+        provenance: Value,
+    ) -> Result<ComfyJobView, String> {
+        self.enqueue_job_with_metadata("video", label, workflow, Some(parameters), Some(provenance))
+    }
+
+    fn enqueue_job_with_metadata(
+        &self,
+        kind: &str,
+        label: Option<&str>,
+        workflow: Value,
+        parameters: Option<Value>,
+        provenance: Option<Value>,
+    ) -> Result<ComfyJobView, String> {
         if !workflow.is_object() {
             return Err("ComfyUI workflow must be a JSON object".to_owned());
         }
@@ -150,10 +177,16 @@ impl ComfyService {
         let label = label
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .unwrap_or("Генерация изображения")
+            .unwrap_or(if kind == "video" {
+                "Генерация видео"
+            } else {
+                "Генерация изображения"
+            })
             .chars()
             .take(120)
             .collect::<String>();
+        let parameters_json = parameters.map(|value| value.to_string());
+        let provenance_json = provenance.map(|value| value.to_string());
         let connection = self.jobs()?;
         let connection = connection
             .lock()
@@ -161,9 +194,9 @@ impl ComfyService {
         let now = now_ms();
         connection
             .execute(
-                "INSERT INTO comfy_jobs(label,workflow_json,status,created_at_unix_ms,updated_at_unix_ms) \
-                 VALUES(?1,?2,'queued',?3,?3)",
-                params![label, workflow_json, now],
+                "INSERT INTO comfy_jobs(label,kind,workflow_json,parameters_json,provenance_json,status, \
+                 created_at_unix_ms,updated_at_unix_ms) VALUES(?1,?2,?3,?4,?5,'queued',?6,?6)",
+                params![label, kind, workflow_json, parameters_json, provenance_json, now],
             )
             .map_err(|error| error.to_string())?;
         let id = connection.last_insert_rowid();
@@ -172,21 +205,41 @@ impl ComfyService {
     }
 
     pub fn list_jobs(&self, limit: u32) -> Result<Vec<ComfyJobView>, String> {
+        self.list_jobs_for_kind(None, limit)
+    }
+
+    pub fn list_jobs_for_kind(
+        &self,
+        kind: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<ComfyJobView>, String> {
         let limit = limit.clamp(1, 200) as i64;
         let ids = {
             let connection = self.jobs()?;
             let connection = connection
                 .lock()
                 .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
-            let mut statement = connection
-                .prepare("SELECT id FROM comfy_jobs ORDER BY id DESC LIMIT ?1")
-                .map_err(|error| error.to_string())?;
-            let ids = statement
-                .query_map(params![limit], |row| row.get::<_, i64>(0))
-                .map_err(|error| error.to_string())?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| error.to_string())?;
-            ids
+            if let Some(kind) = kind {
+                let mut statement = connection
+                    .prepare("SELECT id FROM comfy_jobs WHERE kind=?1 ORDER BY id DESC LIMIT ?2")
+                    .map_err(|error| error.to_string())?;
+                let ids = statement
+                    .query_map(params![kind, limit], |row| row.get::<_, i64>(0))
+                    .map_err(|error| error.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| error.to_string())?;
+                ids
+            } else {
+                let mut statement = connection
+                    .prepare("SELECT id FROM comfy_jobs ORDER BY id DESC LIMIT ?1")
+                    .map_err(|error| error.to_string())?;
+                let ids = statement
+                    .query_map(params![limit], |row| row.get::<_, i64>(0))
+                    .map_err(|error| error.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| error.to_string())?;
+                ids
+            }
         };
         ids.into_iter().map(|id| self.get_job(id)).collect()
     }
@@ -199,7 +252,8 @@ impl ComfyService {
         connection
             .query_row(
                 "SELECT id,label,status,prompt_id,outputs_json,error,attempts, \
-                 created_at_unix_ms,started_at_unix_ms,finished_at_unix_ms,updated_at_unix_ms \
+                 created_at_unix_ms,started_at_unix_ms,finished_at_unix_ms,updated_at_unix_ms, \
+                 kind,parameters_json,provenance_json \
                  FROM comfy_jobs WHERE id=?1",
                 params![id],
                 |row| {
@@ -207,8 +261,15 @@ impl ComfyService {
                     Ok(ComfyJobView {
                         id: row.get(0)?,
                         label: row.get(1)?,
+                        kind: row.get(11)?,
                         status: row.get(2)?,
                         prompt_id: row.get(3)?,
+                        parameters: row
+                            .get::<_, Option<String>>(12)?
+                            .and_then(|value| serde_json::from_str(&value).ok()),
+                        provenance: row
+                            .get::<_, Option<String>>(13)?
+                            .and_then(|value| serde_json::from_str(&value).ok()),
                         outputs: outputs.and_then(|value| serde_json::from_str(&value).ok()),
                         error: row.get(5)?,
                         attempts: row.get(6)?,
@@ -247,23 +308,43 @@ impl ComfyService {
     }
 
     pub fn retry_job(&self, id: i64) -> Result<ComfyJobView, String> {
-        let workflow_json: String = {
+        let (workflow_json, kind, parameters_json, provenance_json, label) = {
             let connection = self.jobs()?;
             let connection = connection
                 .lock()
                 .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
             connection
                 .query_row(
-                    "SELECT workflow_json FROM comfy_jobs WHERE id=?1",
+                    "SELECT workflow_json,kind,parameters_json,provenance_json,label \
+                     FROM comfy_jobs WHERE id=?1",
                     params![id],
-                    |row| row.get(0),
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, String>(4)?,
+                        ))
+                    },
                 )
                 .map_err(|error| error.to_string())?
         };
         let workflow: Value =
             serde_json::from_str(&workflow_json).map_err(|error| error.to_string())?;
-        let label = format!("{} · повтор", self.get_job(id)?.label);
-        self.enqueue_job(Some(&label), workflow)
+        let parameters = parameters_json
+            .as_deref()
+            .and_then(|value| serde_json::from_str::<Value>(value).ok());
+        let provenance = provenance_json
+            .as_deref()
+            .and_then(|value| serde_json::from_str::<Value>(value).ok());
+        self.enqueue_job_with_metadata(
+            &kind,
+            Some(&format!("{label} · повтор")),
+            workflow,
+            parameters,
+            provenance,
+        )
     }
 
     /// Advances the durable queue by one step. It is intentionally safe to call
@@ -655,73 +736,79 @@ impl ComfyService {
         let mut total_bytes = 0u64;
         let mut candidates = 0usize;
         for (node_id, node_output) in outputs {
-            let images = node_output
-                .get("images")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten();
-            for image in images {
-                candidates += 1;
-                if candidates > MAX_COMFY_OUTPUTS {
-                    warnings.push(format!(
-                        "output limit reached: only the first {MAX_COMFY_OUTPUTS} images were considered"
-                    ));
-                    break;
-                }
-                let filename = image.get("filename").and_then(Value::as_str).unwrap_or("");
-                let subfolder = image.get("subfolder").and_then(Value::as_str).unwrap_or("");
-                let kind = image
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .unwrap_or("output");
-                if kind != "output" {
-                    continue;
-                }
-                let label = format!("node {node_id}/{filename}");
-                if !safe_node_id(node_id) {
-                    warnings.push(format!("{label}: unsafe ComfyUI node id"));
-                    continue;
-                }
-                let output_relative =
-                    match safe_output_relative(prompt_id, node_id, subfolder, filename) {
-                        Ok(path) => path,
-                        Err(error) => {
-                            warnings.push(format!("{label}: {error}"));
-                            continue;
-                        }
-                    };
-                if let Err(error) = storage.resolve_for_write(&output_relative) {
-                    warnings.push(format!("{label}: unsafe destination: {error}"));
-                    continue;
-                }
-                if !seen.insert(output_relative.clone()) {
-                    warnings.push(format!("{label}: duplicate output path was skipped"));
-                    continue;
-                }
-                match self.download_output(
-                    storage,
-                    &output_relative,
-                    filename,
-                    subfolder,
-                    kind,
-                    MAX_COMFY_TOTAL_BYTES.saturating_sub(total_bytes),
-                ) {
-                    Ok((bytes, content_type)) => {
-                        total_bytes += bytes;
-                        files.push(ComfyOutputFile {
-                            relative_path: slash_path(&output_relative),
-                            node_id: node_id.clone(),
-                            content_type,
-                            bytes,
-                        });
+            let Some(node_entries) = node_output.as_object() else {
+                continue;
+            };
+            // Native ComfyUI image nodes use `images`, while video previews
+            // have appeared under both `images` and `gifs` across versions.
+            // Accept filename-bearing entries from each known output list.
+            for entries in ["images", "videos", "gifs"]
+                .iter()
+                .filter_map(|key| node_entries.get(*key).and_then(Value::as_array))
+            {
+                for entry in entries {
+                    candidates += 1;
+                    if candidates > MAX_COMFY_OUTPUTS {
+                        warnings.push(format!(
+                            "output limit reached: only the first {MAX_COMFY_OUTPUTS} files were considered"
+                        ));
+                        break;
                     }
-                    Err(error) => warnings.push(format!("{label}: {error}")),
+                    let filename = entry.get("filename").and_then(Value::as_str).unwrap_or("");
+                    let subfolder = entry.get("subfolder").and_then(Value::as_str).unwrap_or("");
+                    let kind = entry
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("output");
+                    if kind != "output" {
+                        continue;
+                    }
+                    let label = format!("node {node_id}/{filename}");
+                    if !safe_node_id(node_id) {
+                        warnings.push(format!("{label}: unsafe ComfyUI node id"));
+                        continue;
+                    }
+                    let output_relative =
+                        match safe_output_relative(prompt_id, node_id, subfolder, filename) {
+                            Ok(path) => path,
+                            Err(error) => {
+                                warnings.push(format!("{label}: {error}"));
+                                continue;
+                            }
+                        };
+                    if let Err(error) = storage.resolve_for_write(&output_relative) {
+                        warnings.push(format!("{label}: unsafe destination: {error}"));
+                        continue;
+                    }
+                    if !seen.insert(output_relative.clone()) {
+                        warnings.push(format!("{label}: duplicate output path was skipped"));
+                        continue;
+                    }
+                    match self.download_output(
+                        storage,
+                        &output_relative,
+                        filename,
+                        subfolder,
+                        kind,
+                        MAX_COMFY_TOTAL_BYTES.saturating_sub(total_bytes),
+                    ) {
+                        Ok((bytes, content_type)) => {
+                            total_bytes += bytes;
+                            files.push(ComfyOutputFile {
+                                relative_path: slash_path(&output_relative),
+                                node_id: node_id.clone(),
+                                content_type,
+                                bytes,
+                            });
+                        }
+                        Err(error) => warnings.push(format!("{label}: {error}")),
+                    }
                 }
             }
         }
         if files.is_empty() {
             return Err(if warnings.is_empty() {
-                "ComfyUI history contains no completed output images".to_owned()
+                "ComfyUI history contains no completed output files".to_owned()
             } else {
                 format!("no ComfyUI outputs were saved: {}", warnings.join("; "))
             });
@@ -742,10 +829,6 @@ impl ComfyService {
         kind: &str,
         remaining_total: u64,
     ) -> Result<(u64, String), String> {
-        let limit = MAX_COMFY_OUTPUT_BYTES.min(remaining_total);
-        if limit == 0 {
-            return Err("total output download limit reached".to_owned());
-        }
         let mut url = self.url("view")?;
         url.query_pairs_mut()
             .append_pair("filename", filename)
@@ -769,8 +852,10 @@ impl ComfyService {
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
-        if !content_type.starts_with("image/") {
-            return Err("ComfyUI output is not an image".to_owned());
+        let media = classify_output(filename, &content_type)?;
+        let limit = media.limit.min(remaining_total);
+        if limit == 0 {
+            return Err("total output download limit reached".to_owned());
         }
         if response
             .content_length()
@@ -786,13 +871,43 @@ impl ComfyService {
         if bytes.len() as u64 > limit {
             return Err("ComfyUI output exceeds the download size limit".to_owned());
         }
+        if !valid_output_signature(media, &bytes) {
+            return Err(format!(
+                "ComfyUI output does not match its {} file signature",
+                media.label
+            ));
+        }
         let mut file = storage
             .open_write_file(destination, false)
             .map_err(|error| format!("cannot create output file: {error}"))?;
         file.write_all(&bytes)
             .and_then(|_| file.flush())
             .map_err(|error| format!("cannot save output file: {error}"))?;
-        Ok((bytes.len() as u64, content_type))
+        Ok((
+            bytes.len() as u64,
+            if content_type.is_empty() || content_type == "application/octet-stream" {
+                media.content_type.to_owned()
+            } else {
+                content_type
+            },
+        ))
+    }
+
+    /// Persists adapter-owned result metadata after the worker has collected
+    /// all output files.
+    pub fn update_job_outputs(&self, id: i64, outputs: Value) -> Result<ComfyJobView, String> {
+        let connection = self.jobs()?;
+        let connection = connection
+            .lock()
+            .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
+        connection
+            .execute(
+                "UPDATE comfy_jobs SET outputs_json=?,updated_at_unix_ms=? WHERE id=?",
+                params![outputs.to_string(), now_ms(), id],
+            )
+            .map_err(|error| error.to_string())?;
+        drop(connection);
+        self.get_job(id)
     }
 
     fn url(&self, suffix: &str) -> Result<Url, String> {
@@ -808,6 +923,77 @@ impl ComfyService {
         base.push('/');
         base.push_str(suffix);
         Url::parse(&base).map_err(|error| error.to_string())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct OutputMedia {
+    content_type: &'static str,
+    label: &'static str,
+    limit: u64,
+}
+
+fn classify_output(filename: &str, content_type: &str) -> Result<OutputMedia, String> {
+    let extension = Path::new(filename)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let media = match extension.as_str() {
+        "png" => OutputMedia {
+            content_type: "image/png",
+            label: "PNG image",
+            limit: MAX_COMFY_IMAGE_BYTES,
+        },
+        "jpg" | "jpeg" => OutputMedia {
+            content_type: "image/jpeg",
+            label: "JPEG image",
+            limit: MAX_COMFY_IMAGE_BYTES,
+        },
+        "webp" => OutputMedia {
+            content_type: "image/webp",
+            label: "WebP image",
+            limit: MAX_COMFY_IMAGE_BYTES,
+        },
+        "webm" => OutputMedia {
+            content_type: "video/webm",
+            label: "WebM video",
+            limit: MAX_COMFY_VIDEO_BYTES,
+        },
+        "mp4" => OutputMedia {
+            content_type: "video/mp4",
+            label: "MP4 video",
+            limit: MAX_COMFY_VIDEO_BYTES,
+        },
+        "mov" => OutputMedia {
+            content_type: "video/quicktime",
+            label: "QuickTime video",
+            limit: MAX_COMFY_VIDEO_BYTES,
+        },
+        _ => return Err("ComfyUI output has an unsupported file extension".to_owned()),
+    };
+    if !content_type.is_empty()
+        && content_type != "application/octet-stream"
+        && content_type != media.content_type
+    {
+        return Err(format!(
+            "ComfyUI output content type {content_type} does not match {}",
+            media.label
+        ));
+    }
+    Ok(media)
+}
+
+fn valid_output_signature(media: OutputMedia, bytes: &[u8]) -> bool {
+    match media.content_type {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        "video/webm" => bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]),
+        "video/mp4" | "video/quicktime" => {
+            bytes.len() >= 12 && matches!(&bytes[4..8], b"ftyp" | b"moov" | b"mdat" | b"wide")
+        }
+        _ => false,
     }
 }
 
@@ -1155,5 +1341,93 @@ mod tests {
             restarted.cancel_job(repeated.id).unwrap().status,
             "cancelled"
         );
+    }
+
+    #[test]
+    fn typed_video_jobs_persist_and_retry_with_the_same_provenance() {
+        let directory = tempdir().unwrap();
+        let root = directory.path().join("data");
+        let service = ComfyService::with_storage(None, &root).unwrap();
+        let image = service
+            .enqueue_job(Some("still"), json!({"1": {"class_type": "SaveImage"}}))
+            .unwrap();
+        let video = service
+            .enqueue_video_job(
+                Some("clip"),
+                json!({"47": {"class_type": "SaveWEBM"}}),
+                json!({"seed": 42, "frames": 25}),
+                json!({"workflow_sha256": "abc", "workflow": {"47": {}}}),
+            )
+            .unwrap();
+        assert_eq!(image.kind, "image");
+        assert_eq!(video.kind, "video");
+        assert_eq!(video.parameters.as_ref().unwrap()["seed"], 42);
+        assert_eq!(
+            service.list_jobs_for_kind(Some("video"), 10).unwrap().len(),
+            1
+        );
+        let repeated = service.retry_job(video.id).unwrap();
+        assert_eq!(repeated.kind, "video");
+        assert_eq!(repeated.parameters, video.parameters);
+        assert_eq!(repeated.provenance, video.provenance);
+        assert_ne!(repeated.id, video.id);
+    }
+
+    #[test]
+    fn completed_animated_preview_is_saved_as_a_video() {
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let history = json!({
+                "prompt-video": {
+                    "outputs": {
+                        "47": {"images": [{"filename": "UAW_video_00001_.webm", "subfolder": "UAW", "type": "output", "animated": [true]}]}
+                    }
+                }
+            })
+            .to_string();
+            for expected in ["/history/prompt-video", "/view?"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let read = stream.read(&mut buffer).unwrap();
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let text = String::from_utf8_lossy(&request);
+                assert!(text.lines().next().unwrap().contains(expected));
+                let (content_type, body): (&str, &[u8]) = if expected == "/view?" {
+                    ("video/webm", b"\x1a\x45\xdf\xa3video")
+                } else {
+                    ("application/json", history.as_bytes())
+                };
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                stream.write_all(body).unwrap();
+            }
+        });
+        let directory = tempdir().unwrap();
+        let service = ComfyService::with_storage(
+            Some(validate_endpoint(&format!("http://{address}")).unwrap()),
+            directory.path(),
+        )
+        .unwrap();
+        let collected = service.collect_outputs("prompt-video").unwrap();
+        server.join().unwrap();
+        assert_eq!(collected.files.len(), 1);
+        assert_eq!(collected.files[0].content_type, "video/webm");
+        assert_eq!(
+            collected.files[0].relative_path,
+            "media/comfy/prompt-video/47/UAW/UAW_video_00001_.webm"
+        );
+        assert!(directory
+            .path()
+            .join(&collected.files[0].relative_path)
+            .is_file());
     }
 }
