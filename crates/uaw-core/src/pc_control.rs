@@ -101,13 +101,7 @@ pub struct PcControlService {
 
 impl PcControlService {
     pub fn open(storage_root: &Path) -> Result<Self, String> {
-        Self::open_configured(
-            storage_root,
-            resolve_python().ok_or_else(|| {
-                "Python 3.13 from .venv was not found; set UAW_PYTHON_EXECUTABLE".to_owned()
-            })?,
-            resolve_worker()?,
-        )
+        Self::open_configured(storage_root, resolve_python(), resolve_worker()?)
     }
 
     pub fn open_configured(
@@ -1335,19 +1329,19 @@ fn summarize_state(value: &Value) -> String {
     String::new()
 }
 
-fn resolve_python() -> Option<PathBuf> {
+fn resolve_python() -> PathBuf {
     if let Some(path) = env::var_os("UAW_PYTHON_EXECUTABLE") {
-        return Some(PathBuf::from(path));
+        return PathBuf::from(path);
     }
     if let Ok(cwd) = env::current_dir() {
         let candidate = cwd.join(".venv").join("Scripts").join("python.exe");
         if candidate.is_file() {
-            return Some(candidate);
+            return candidate;
         }
         for ancestor in cwd.ancestors() {
             let candidate = ancestor.join(".venv").join("Scripts").join("python.exe");
             if candidate.is_file() {
-                return Some(candidate);
+                return candidate;
             }
         }
     }
@@ -1355,11 +1349,13 @@ fn resolve_python() -> Option<PathBuf> {
         for ancestor in exe.ancestors() {
             let candidate = ancestor.join(".venv").join("Scripts").join("python.exe");
             if candidate.is_file() {
-                return Some(candidate);
+                return candidate;
             }
         }
     }
-    None
+    // Startup must still succeed when adapters are unavailable: session launch
+    // reports the missing dependency without preventing the rest of UAW from opening.
+    PathBuf::from("python")
 }
 
 fn resolve_worker() -> Result<PathBuf, String> {
