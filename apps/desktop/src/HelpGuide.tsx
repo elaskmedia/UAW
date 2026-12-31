@@ -8,6 +8,15 @@ const HELP_STEPS = [
   { title: "help.workTitle", text: "help.workText" },
 ];
 
+const LIMIT_SECTIONS = [
+  "help.limits.documents",
+  "help.limits.backups",
+  "help.limits.tools",
+  "help.limits.automation",
+  "help.limits.security",
+  "help.limits.localization",
+];
+
 export function HelpGuide({ onClose }: { onClose: () => void }) {
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -51,6 +60,13 @@ export function HelpGuide({ onClose }: { onClose: () => void }) {
             <p>{t("help.privacyText")}</p>
           </section>
         </div>
+        <section className="help-limits" aria-labelledby="help-limits-title">
+          <strong id="help-limits-title">{t("help.limits.title")}</strong>
+          <p>{t("help.limits.intro")}</p>
+          <ul>
+            {LIMIT_SECTIONS.map((key) => <li key={key}>{t(key)}</li>)}
+          </ul>
+        </section>
         <button type="button" className="primary" onClick={onClose}>{t("help.gotIt")}</button>
       </div>
     </div>

@@ -447,6 +447,7 @@ try {
 
   await evaluate("(() => { const button = document.querySelector('.help-toggle'); button.focus(); button.click(); })()");
   await waitFor("Boolean(document.querySelector('[role=dialog].help-modal'))");
+  check(await evaluate("document.querySelectorAll('.help-limits li').length === 6"), "Help dialog does not list all accepted release limits.");
   await waitFor("Boolean(document.querySelector('.help-modal')?.contains(document.activeElement))", 2000).catch(() => undefined);
   check(await evaluate("Boolean(document.querySelector('.help-modal')?.contains(document.activeElement))"), "Help dialog did not receive focus.");
   await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
