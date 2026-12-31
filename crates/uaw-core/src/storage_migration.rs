@@ -1189,16 +1189,10 @@ pub fn retry_ollama(location: &StorageLocation) -> Result<MigrationJournal, Stri
     Ok(journal)
 }
 
-/// Корень данных, который будет выбран после сброса ручного выбора папки.
+/// Папка назначения по умолчанию для переноса: папка программы UAW.
+/// Если она уже содержит данные, план переноса в неё будет отклонён как
+/// совпадающий с источником, и пользователь сможет выбрать другую папку.
 pub fn default_destination(program_dir: &Path) -> PathBuf {
-    if looks_like_data_root(program_dir) {
-        return program_dir.to_path_buf();
-    }
-    if let Some(legacy) = crate::storage_location::legacy_root_dir() {
-        if legacy != program_dir && looks_like_data_root(&legacy) {
-            return legacy;
-        }
-    }
     program_dir.to_path_buf()
 }
 #[cfg(test)]
@@ -1206,6 +1200,14 @@ mod tests {
     use super::*;
     use crate::storage_location::LocationSource;
     use tempfile::tempdir;
+
+    #[test]
+    fn default_migration_destination_is_the_program_directory() {
+        let directory = tempdir().unwrap();
+        let program = directory.path().join("UAW");
+        fs::create_dir_all(&program).unwrap();
+        assert_eq!(default_destination(&program), program);
+    }
 
     fn make_location(root: &Path, program_dir: &Path, settings_file: &Path) -> StorageLocation {
         StorageLocation {
