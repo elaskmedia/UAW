@@ -1446,3 +1446,26 @@ html[data-motion="reduced"] button:active:not(:disabled), html[data-motion="redu
 .local-models-hidden summary { cursor: pointer; color: var(--muted); }
 .local-model-hidden-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-block: 6px; }
 .image-model-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+
+/* Этап 2: перенос данных и наведение порядка */
+.storage-plan, .storage-journal, .storage-progress, .cleanup-confirm, .storage-rollback-confirm {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+  display: grid;
+  gap: 8px;
+}
+.storage-plan h3, .storage-journal h3, .cleanup-duplicates h3 { margin: 0; font-size: 14px; }
+.storage-journal p, .storage-plan p, .storage-progress p { margin: 0; }
+.storage-progress progress { width: 100%; height: 10px; }
+.storage-current { overflow-wrap: anywhere; unicode-bidi: plaintext; font-size: 12px; }
+.cleanup-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.cleanup-list li { font-size: 12px; }
+.cleanup-item { display: flex; align-items: flex-start; gap: 8px; }
+.cleanup-item span { display: grid; gap: 2px; min-width: 0; }
+.cleanup-item strong, .cleanup-item small { overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.cleanup-item small { color: var(--muted); }
+.cleanup-confirm p, .storage-rollback-confirm p { margin: 0; }
+.cleanup-duplicates { margin-top: 10px; }

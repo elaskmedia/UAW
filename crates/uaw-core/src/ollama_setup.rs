@@ -8,10 +8,29 @@ use serde::Serialize;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const OLLAMA_HOST: &str = "127.0.0.1";
 pub const OLLAMA_PORT: u16 = 11434;
+
+/// Каталог моделей, который UAW передаёт запускаемому ей серверу Ollama
+/// через переменную OLLAMA_MODELS. None — каталог Ollama по умолчанию.
+static MODELS_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+
+/// Запоминает каталог моделей Ollama внутри папки данных UAW.
+pub fn set_models_dir(directory: Option<PathBuf>) {
+    let lock = MODELS_DIR.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        *guard = directory;
+    }
+}
+
+/// Каталог моделей Ollama, настроенный для запускаемых UAW серверов.
+pub fn configured_models_dir() -> Option<PathBuf> {
+    let lock = MODELS_DIR.get()?;
+    lock.lock().ok().and_then(|guard| guard.clone())
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct OllamaEnsure {
@@ -152,6 +171,7 @@ fn spawn_detached(exe: &Path, serve: bool) -> std::io::Result<()> {
     if serve {
         command.arg("serve");
     }
+    apply_models_dir(&mut command);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -167,12 +187,23 @@ fn spawn_detached(exe: &Path, serve: bool) -> std::io::Result<()> {
     if serve {
         command.arg("serve");
     }
+    apply_models_dir(&mut command);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map(|_| ())
+}
+
+/// Передаёт серверу Ollama каталог моделей UAW, если он уже существует:
+/// до переноса моделей и без него Ollama использует свой каталог по умолчанию.
+fn apply_models_dir(command: &mut Command) {
+    if let Some(directory) = configured_models_dir() {
+        if directory.is_dir() {
+            command.env("OLLAMA_MODELS", directory);
+        }
+    }
 }
 
 /// Возвращает состояние Ollama; если она установлена, но не отвечает,

@@ -11,6 +11,23 @@ pub const STAGING_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
 pub const DOWNLOAD_MAX_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const HISTORY_MAX_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 pub const ROLLBACK_MAX_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+pub const LOG_ROTATE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Ротация активного журнала при запуске: большой logs/core.jsonl
+/// переименовывается в logs/core-<время>.jsonl и дальше живёт как
+/// устаревший журнал, который инвентаризация может предложить удалить.
+pub fn rotate_active_log(storage_root: &Path) -> Option<PathBuf> {
+    let active = storage_root.join("logs").join("core.jsonl");
+    let metadata = fs::metadata(&active).ok()?;
+    if metadata.len() < LOG_ROTATE_BYTES {
+        return None;
+    }
+    let rotated = storage_root
+        .join("logs")
+        .join(format!("core-{}.jsonl", now_ms()));
+    fs::rename(&active, &rotated).ok()?;
+    Some(rotated)
+}
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct MaintenanceReport {

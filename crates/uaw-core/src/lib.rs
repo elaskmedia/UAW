@@ -31,7 +31,9 @@ pub mod runtime;
 pub mod secrets;
 pub mod security;
 pub mod setup_center;
+pub mod storage_inventory;
 pub mod storage_location;
+pub mod storage_migration;
 pub mod system_monitor;
 pub mod tools;
 pub mod video;
@@ -111,6 +113,7 @@ impl P0Application {
             .map_err(|error| format!("cannot apply pending backup restore: {error}"))?;
         crate::components::recover_components(root)
             .map_err(|error| format!("cannot recover managed components: {error}"))?;
+        let _ = crate::maintenance::rotate_active_log(root);
         let log_file = storage_root
             .open_append_file(Path::new("logs/core.jsonl"))
             .map_err(|error| format!("unsafe log path: {error}"))?;

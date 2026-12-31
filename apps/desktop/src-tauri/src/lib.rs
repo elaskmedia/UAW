@@ -75,6 +75,14 @@ use uaw_core::setup_center::{
     build_setup_plan, health_checks as setup_health_checks, run_setup_plan, SetupHealthCheck,
     SetupPlan, SetupProgress,
 };
+use uaw_core::storage_inventory::{
+    clean_candidates as clean_storage_candidates, scan_inventory, CleanupReport, StorageInventory,
+};
+use uaw_core::storage_location::StorageLocation;
+use uaw_core::storage_migration::{
+    execute_move as execute_storage_move, execute_rollback as execute_storage_rollback,
+    MigrationJournal, MigrationPlan,
+};
 use uaw_core::system_monitor::{sample_system_load, ServerMonitorInput, SystemLoadSample};
 use uaw_core::tools::{
     InvokeToolInput, ToolAuditView, ToolGateway, ToolOutcome, ToolPermissionMode, ToolView,
@@ -504,6 +512,20 @@ fn storage_location_set(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from);
+    let location = active_storage_location(&state)?;
+    if let Some(journal) = uaw_core::storage_migration::status(&location) {
+        if matches!(
+            journal.phase.as_str(),
+            uaw_core::storage_migration::PHASE_MIGRATING
+                | uaw_core::storage_migration::PHASE_AWAITING_RESTART
+                | uaw_core::storage_migration::PHASE_ROLLBACK_AWAITING_RESTART
+        ) {
+            return Err(
+                "Перенос данных ещё не завершён. Перезапустите UAW, чтобы применить выбор."
+                    .to_owned(),
+            );
+        }
+    }
     uaw_core::storage_location::save_storage_root_override(requested.as_deref())?;
     let active_root = desktop_storage_root(&state)?;
     uaw_core::storage_location::storage_location_view(&active_root)
@@ -512,6 +534,140 @@ fn storage_location_set(
 #[tauri::command]
 fn storage_location_restart(app: tauri::AppHandle) -> Result<(), String> {
     app.restart();
+}
+
+/// Активный корень данных вместе с путями bootstrap-настроек.
+fn active_storage_location(state: &State<'_, DesktopState>) -> Result<StorageLocation, String> {
+    let active_root = desktop_storage_root(state)?;
+    let mut location = uaw_core::storage_location::resolve_storage_location()?;
+    location.root = active_root;
+    Ok(location)
+}
+
+#[tauri::command]
+fn storage_migration_plan(
+    state: State<'_, DesktopState>,
+    path: Option<String>,
+) -> Result<MigrationPlan, String> {
+    let location = active_storage_location(&state)?;
+    let target = match path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => std::path::PathBuf::from(value),
+        None => uaw_core::storage_migration::default_destination(&location.program_dir),
+    };
+    let ollama = uaw_core::storage_migration::ollama_models_source();
+    Ok(uaw_core::storage_migration::plan_migration(
+        &location,
+        &target,
+        ollama.as_deref(),
+        is_listening(),
+    ))
+}
+
+#[tauri::command]
+async fn storage_migration_start(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    path: String,
+) -> Result<MigrationJournal, String> {
+    if std::env::var_os(uaw_core::storage_location::DATA_ROOT_ENV).is_some() {
+        return Err(
+            "Корень данных задан переменной окружения UAW_DATA_ROOT. Снимите её, чтобы переносить данные из настроек."
+                .to_owned(),
+        );
+    }
+    let location = active_storage_location(&state)?;
+    let target = std::path::PathBuf::from(path.trim());
+    if target.as_os_str().is_empty() {
+        return Err("Укажите папку для данных UAW.".to_owned());
+    }
+    // Останавливаем управляемые движки, чтобы их файлы не менялись при копировании.
+    let _ = state.engines.stop_comfyui();
+    let _ = state.music_engine.stop();
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_storage_move(&location, &target, &mut |progress| {
+            let _ = handle.emit("uaw://storage-migration-progress", progress);
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn storage_migration_status(
+    state: State<'_, DesktopState>,
+) -> Result<Option<MigrationJournal>, String> {
+    let location = active_storage_location(&state)?;
+    Ok(uaw_core::storage_migration::status(&location))
+}
+
+#[tauri::command]
+async fn storage_migration_rollback(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<MigrationJournal, String> {
+    if std::env::var_os(uaw_core::storage_location::DATA_ROOT_ENV).is_some() {
+        return Err(
+            "Корень данных задан переменной окружения UAW_DATA_ROOT. Откат переноса из настроек недоступен."
+                .to_owned(),
+        );
+    }
+    let location = active_storage_location(&state)?;
+    let _ = state.engines.stop_comfyui();
+    let _ = state.music_engine.stop();
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_storage_rollback(&location, &mut |progress| {
+            let _ = handle.emit("uaw://storage-migration-progress", progress);
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn storage_migration_cleanup(
+    state: State<'_, DesktopState>,
+) -> Result<Option<MigrationJournal>, String> {
+    let location = active_storage_location(&state)?;
+    Ok(uaw_core::storage_migration::retry_cleanup(&location))
+}
+
+#[tauri::command]
+fn storage_migration_ollama(state: State<'_, DesktopState>) -> Result<MigrationJournal, String> {
+    let location = active_storage_location(&state)?;
+    uaw_core::storage_migration::retry_ollama(&location)
+}
+
+#[tauri::command]
+fn storage_migration_dismiss(state: State<'_, DesktopState>) -> Result<(), String> {
+    let location = active_storage_location(&state)?;
+    uaw_core::storage_migration::dismiss(&location)
+}
+
+#[tauri::command]
+async fn storage_inventory_scan(
+    state: State<'_, DesktopState>,
+) -> Result<StorageInventory, String> {
+    let root = desktop_storage_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || scan_inventory(&root))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn storage_inventory_clean(
+    state: State<'_, DesktopState>,
+    ids: Vec<String>,
+) -> Result<CleanupReport, String> {
+    let root = desktop_storage_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || clean_storage_candidates(&root, &ids))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -2099,8 +2255,14 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             configure_bundled_runtime(app.handle());
+            if let Ok(location) = uaw_core::storage_location::resolve_storage_location() {
+                let _ = uaw_core::storage_migration::reconcile_on_startup(&location);
+            }
             let application = P0Application::start()
                 .map_err(|error| std::io::Error::other(format!("cannot start core: {error}")))?;
+            uaw_core::ollama_setup::set_models_dir(Some(
+                uaw_core::storage_migration::ollama_models_dir(application.storage_root()),
+            ));
             let p1 = Arc::new(
                 P1Service::open(application.storage_root()).map_err(|error| {
                     std::io::Error::other(format!("cannot open P1 service: {error}"))
@@ -2386,6 +2548,15 @@ pub fn run() {
             storage_location_view,
             storage_location_set,
             storage_location_restart,
+            storage_migration_plan,
+            storage_migration_start,
+            storage_migration_status,
+            storage_migration_rollback,
+            storage_migration_cleanup,
+            storage_migration_ollama,
+            storage_migration_dismiss,
+            storage_inventory_scan,
+            storage_inventory_clean,
             offline_pack_export,
             offline_pack_candidates,
             offline_pack_preview,

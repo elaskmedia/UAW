@@ -104,6 +104,11 @@ pub fn looks_like_data_root(directory: &Path) -> bool {
         .any(|relative| directory.join(relative).exists())
 }
 
+/// Значение поля storage_root из файла настроек, если оно задано.
+pub fn saved_storage_root(config_file: &Path) -> Option<PathBuf> {
+    configured_storage_root(config_file)
+}
+
 fn configured_storage_root(config_file: &Path) -> Option<PathBuf> {
     if !config_file.is_file() {
         return None;

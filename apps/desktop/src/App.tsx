@@ -40,6 +40,14 @@ type ComponentAction = "install" | "repair" | "update" | "rollback";
 type CatalogUpdate = { id: string; name: string; current_version: string | null; available_version: string; size_bytes: number };
 type CatalogStatus = { source_configured: boolean; source_url: string | null; active_source: string; catalog_version: number; generated_at: string | null; checked_at_unix_ms: number | null; last_error: string | null; updates: CatalogUpdate[] };
 type StorageLocationView = { active_root: string; program_dir: string; settings_file: string; manual_root: string | null; pending_root: string; source: "portable" | "legacy" | "manual" | "environment"; legacy_root: string | null; restart_required: boolean; warning: string | null };
+type StorageMigrationEntry = { name: string; is_dir: boolean; bytes: number; files: number; done: boolean; cleaned: boolean };
+type StorageMigrationOllama = { source: string; target: string; bytes: number; files: number; state: string };
+type StorageMigrationJournal = { schema: number; direction: string; phase: string; source_root: string; target_root: string; previous_manual_root: string | null; target_preexisted: boolean; created_at_unix_ms: number; updated_at_unix_ms: number; total_bytes: number; total_files: number; copied_bytes: number; copied_files: number; entries: StorageMigrationEntry[]; ollama: StorageMigrationOllama | null; error: string | null; cleanup_errors: string[] };
+type StorageMigrationPlan = { source_root: string; target_root: string; possible: boolean; reasons: string[]; entries: StorageMigrationEntry[]; total_bytes: number; total_files: number; free_bytes: number | null; target_not_empty: boolean; target_has_data: boolean; ollama_source: string; ollama_target: string; ollama_bytes: number; ollama_files: number; ollama_present: boolean; ollama_running: boolean; program_dir: string; default_target: string };
+type StorageMigrationProgress = { phase: string; current: string; copied_bytes: number; total_bytes: number; copied_files: number; total_files: number };
+type StorageCleanupCandidate = { id: string; category: string; bytes: number; files: number; modified_at_unix_ms: number; reason: string };
+type StorageInventory = { root: string; generated_at_unix_ms: number; total_bytes: number; total_files: number; candidates: StorageCleanupCandidate[]; candidates_bytes: number; duplicates: { bytes: number; files: string[]; wasted_bytes: number }[]; duplicates_wasted_bytes: number };
+type StorageCleanupReport = { removed: string[]; failed: string[]; freed_bytes: number; freed_files: number };
 type CatalogCheckResult = { changed: boolean; catalog_version: number; generated_at: string; checked_at_unix_ms: number; updates: CatalogUpdate[] };
 type AppUpdateStatus = { schema_version: number; current_version: string; source_url: string; checked_at_unix_ms: number | null; available_version: string | null; notes: string | null; last_error: string | null };
 type AppUpdateProgress = { phase: "downloading" | "installing" | string; downloaded_bytes: number; total_bytes: number | null };
@@ -502,6 +510,15 @@ function App() {
   const [appUpdateStatus, setAppUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const [appUpdateProgress, setAppUpdateProgress] = useState<AppUpdateProgress | null>(null);
   const [storageLocation, setStorageLocation] = useState<StorageLocationView | null>(null);
+  const [storageMigrationPlan, setStorageMigrationPlan] = useState<StorageMigrationPlan | null>(null);
+  const [storageMigrationJournal, setStorageMigrationJournal] = useState<StorageMigrationJournal | null>(null);
+  const [storageMigrationProgress, setStorageMigrationProgress] = useState<StorageMigrationProgress | null>(null);
+  const [storageMigrationRequest, setStorageMigrationRequest] = useState<string | null>(null);
+  const [storageRollbackConfirm, setStorageRollbackConfirm] = useState(false);
+  const [storageInventory, setStorageInventory] = useState<StorageInventory | null>(null);
+  const [storageInventorySelection, setStorageInventorySelection] = useState<Record<string, boolean>>({});
+  const [storageInventoryConfirm, setStorageInventoryConfirm] = useState(false);
+  const [storageInventoryReport, setStorageInventoryReport] = useState<StorageCleanupReport | null>(null);
   const [componentChoice, setComponentChoice] = useState<Record<string, string>>({});
   const [componentBusy, setComponentBusy] = useState<string | null>(null);
   const [componentBusyAction, setComponentBusyAction] = useState<ComponentAction | null>(null);
@@ -840,6 +857,7 @@ function App() {
       void refreshBackups();
       void invoke<CatalogStatus>("p5_catalog_status").then(setCatalogStatus).catch(() => undefined);
       void invoke<StorageLocationView>("storage_location_view").then(setStorageLocation).catch(() => setStorageLocation(null));
+      void invoke<StorageMigrationJournal | null>("storage_migration_status").then((journal) => { if (journal) setStorageMigrationJournal(journal); }).catch(() => undefined);
     }
     if (view === "setup") {
       void refreshSetupCenter();
@@ -847,6 +865,18 @@ function App() {
     // Refresh only when the settings page opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<StorageMigrationProgress>("uaw://storage-migration-progress", (event) => {
+      if (!disposed) setStorageMigrationProgress(event.payload);
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    }).catch(() => undefined);
+    return () => { disposed = true; unlisten?.(); };
+  }, []);
 
   useEffect(() => {
     if (!active) return;
@@ -1542,7 +1572,7 @@ function App() {
         defaultPath: storageLocation.manual_root ?? storageLocation.pending_root,
       });
       if (typeof selected !== "string") return;
-      await saveStorageLocation(selected);
+      await requestStorageChange(selected);
     } catch (reason) { setError(`${t("storage.errorTitle")} ${String(reason)}`); }
   }
 
@@ -1552,6 +1582,116 @@ function App() {
     try { await invoke("storage_location_restart"); }
     catch (reason) { setBusyAction(null); setError(`${t("storage.restartFailed")} ${String(reason)}`); }
   }
+
+  async function requestStorageChange(path: string | null) {
+    if (busyAction !== null) return;
+    setBusyAction("storage-location"); setError(null); setNotice(null); setStorageMigrationPlan(null); setStorageRollbackConfirm(false);
+    try {
+      const plan = await invoke<StorageMigrationPlan>("storage_migration_plan", { path });
+      setStorageMigrationRequest(path);
+      if (plan.target_root === plan.source_root) {
+        const updated = await invoke<StorageLocationView>("storage_location_set", { path });
+        setStorageLocation(updated);
+        setNotice(t("storage.savedText"));
+      } else {
+        setStorageMigrationPlan(plan);
+      }
+    } catch (reason) { setError(`${t("storage.errorTitle")} ${String(reason)}`); }
+    finally { setBusyAction(null); }
+  }
+
+  async function switchStorageWithoutMigration() {
+    if (!storageMigrationPlan || busyAction !== null) return;
+    const request = storageMigrationRequest;
+    setStorageMigrationPlan(null);
+    await saveStorageLocation(request);
+  }
+
+  async function runStorageMigration() {
+    if (!storageMigrationPlan || busyAction !== null) return;
+    setBusyAction("storage-migration"); setError(null); setNotice(null); setStorageMigrationProgress(null);
+    try {
+      const journal = await invoke<StorageMigrationJournal>("storage_migration_start", { path: storageMigrationPlan.target_root });
+      setStorageMigrationJournal(journal);
+      setStorageMigrationPlan(null);
+      setStorageLocation(await invoke<StorageLocationView>("storage_location_view"));
+      setNotice(t("storage.migration.doneText"));
+    } catch (reason) { setError(`${t("storage.migration.errorTitle")} ${String(reason)}`); }
+    finally { setBusyAction(null); setStorageMigrationProgress(null); }
+  }
+
+  async function runStorageRollback() {
+    if (busyAction !== null) return;
+    setBusyAction("storage-rollback"); setError(null); setNotice(null); setStorageMigrationProgress(null); setStorageRollbackConfirm(false);
+    try {
+      const journal = await invoke<StorageMigrationJournal>("storage_migration_rollback");
+      setStorageMigrationJournal(journal);
+      setStorageLocation(await invoke<StorageLocationView>("storage_location_view"));
+      setNotice(t("storage.migration.rollbackDoneText"));
+    } catch (reason) { setError(`${t("storage.migration.errorTitle")} ${String(reason)}`); }
+    finally { setBusyAction(null); setStorageMigrationProgress(null); }
+  }
+
+  async function retryStorageCleanup() {
+    if (busyAction !== null) return;
+    setError(null);
+    try { const journal = await invoke<StorageMigrationJournal | null>("storage_migration_cleanup"); if (journal) setStorageMigrationJournal(journal); }
+    catch (reason) { setError(`${t("storage.migration.errorTitle")} ${String(reason)}`); }
+  }
+
+  async function retryStorageOllama() {
+    if (busyAction !== null) return;
+    setError(null); setNotice(null);
+    try {
+      const journal = await invoke<StorageMigrationJournal>("storage_migration_ollama");
+      setStorageMigrationJournal(journal);
+      if (journal.ollama) setNotice(t(`storage.migration.ollamaState.${journal.ollama.state}`));
+    } catch (reason) { setError(`${t("storage.migration.errorTitle")} ${String(reason)}`); }
+  }
+
+  async function dismissStorageJournal() {
+    if (busyAction !== null) return;
+    try { await invoke("storage_migration_dismiss"); setStorageMigrationJournal(null); setStorageRollbackConfirm(false); }
+    catch (reason) { setError(`${t("storage.migration.errorTitle")} ${String(reason)}`); }
+  }
+
+  async function scanStorageInventory() {
+    if (busyAction !== null) return;
+    setBusyAction("storage-inventory"); setError(null); setStorageInventoryConfirm(false); setStorageInventoryReport(null);
+    try {
+      const inventory = await invoke<StorageInventory>("storage_inventory_scan");
+      setStorageInventory(inventory);
+      setStorageInventorySelection(Object.fromEntries(inventory.candidates.map((candidate) => [candidate.id, true])));
+    } catch (reason) { setError(`${t("cleanup.errorTitle")} ${String(reason)}`); }
+    finally { setBusyAction(null); }
+  }
+
+  async function cleanStorageInventory() {
+    if (!storageInventory || busyAction !== null) return;
+    const ids = storageInventory.candidates.filter((candidate) => storageInventorySelection[candidate.id]).map((candidate) => candidate.id);
+    if (ids.length === 0) return;
+    setBusyAction("storage-inventory"); setError(null);
+    try {
+      const report = await invoke<StorageCleanupReport>("storage_inventory_clean", { ids });
+      setStorageInventoryReport(report);
+      setStorageInventoryConfirm(false);
+      const inventory = await invoke<StorageInventory>("storage_inventory_scan");
+      setStorageInventory(inventory);
+      setStorageInventorySelection(Object.fromEntries(inventory.candidates.map((candidate) => [candidate.id, true])));
+    } catch (reason) { setError(`${t("cleanup.errorTitle")} ${String(reason)}`); }
+    finally { setBusyAction(null); }
+  }
+
+  const selectedCleanupIds = storageInventory ? storageInventory.candidates.filter((candidate) => storageInventorySelection[candidate.id]).map((candidate) => candidate.id) : [];
+  const selectedCleanupBytes = storageInventory ? storageInventory.candidates.filter((candidate) => storageInventorySelection[candidate.id]).reduce((sum, candidate) => sum + candidate.bytes, 0) : 0;
+  const storageMigrationPhaseText = (journal: StorageMigrationJournal) => {
+    if (journal.phase === "awaiting_restart") return t("storage.migration.phase.awaitingRestart", { target: journal.target_root });
+    if (journal.phase === "completed") return t("storage.migration.phase.completed", { source: journal.source_root, target: journal.target_root });
+    if (journal.phase === "rollback_awaiting_restart") return t("storage.migration.phase.rollbackAwaitingRestart", { target: journal.target_root });
+    if (journal.phase === "rolled_back") return t("storage.migration.phase.rolledBack", { target: journal.target_root });
+    if (journal.phase === "failed") return t("storage.migration.phase.failed", { error: journal.error ?? "" });
+    return t(`storage.migration.phase.${journal.phase}`);
+  };
 
   async function invokeTool() {
     setError(null); setToolResult(""); setPendingTool(null); setBusyAction("tool");
@@ -2819,12 +2959,130 @@ function App() {
                   <p className="music-hint">{t("storage.hint")}</p>
                   <div className="form-actions">
                     <button className="secondary" type="button" disabled={busyAction !== null || storageLocation.source === "environment"} onClick={() => void chooseStorageLocation()}>{busyAction === "storage-location" ? t("storage.saving") : t("storage.choose")}</button>
-                    {storageLocation.manual_root ? <button className="secondary" type="button" disabled={busyAction !== null || storageLocation.source === "environment"} onClick={() => void saveStorageLocation(null)}>{t("storage.reset")}</button> : null}
-                    {storageLocation.source === "legacy" ? <button className="secondary" type="button" disabled={busyAction !== null} onClick={() => void saveStorageLocation(storageLocation.program_dir)}>{t("storage.useProgram")}</button> : null}
+                    {storageLocation.manual_root ? <button className="secondary" type="button" disabled={busyAction !== null || storageLocation.source === "environment"} onClick={() => void requestStorageChange(null)}>{t("storage.reset")}</button> : null}
+                    {storageLocation.source === "legacy" ? <button className="secondary" type="button" disabled={busyAction !== null} onClick={() => void requestStorageChange(storageLocation.program_dir)}>{t("storage.useProgram")}</button> : null}
                     {storageLocation.restart_required ? <button className="primary" type="button" disabled={busyAction !== null} onClick={() => void restartForStorageLocation()}>{t("storage.restartNow")}</button> : null}
                   </div>
+                  {storageMigrationPlan ? (
+                    <div className="storage-plan" role="group" aria-label={t("storage.migration.planTitle")}>
+                      <h3>{t("storage.migration.planTitle")}</h3>
+                      <dl className="music-facts storage-facts">
+                        <div><dt>{t("storage.migration.fromLabel")}</dt><dd>{storageMigrationPlan.source_root}</dd></div>
+                        <div><dt>{t("storage.migration.toLabel")}</dt><dd>{storageMigrationPlan.target_root}</dd></div>
+                        {storageMigrationPlan.possible ? <div><dt>{t("storage.migration.sizeLabel")}</dt><dd>{formatBackupSize(storageMigrationPlan.total_bytes)} · {t("storage.migration.filesCount", { count: storageMigrationPlan.total_files })}</dd></div> : null}
+                        {storageMigrationPlan.possible && storageMigrationPlan.free_bytes !== null ? <div><dt>{t("storage.migration.freeLabel")}</dt><dd>{formatBackupSize(storageMigrationPlan.free_bytes)}</dd></div> : null}
+                      </dl>
+                      {storageMigrationPlan.possible ? <p className="music-hint">{t("storage.migration.planText")}</p> : <p className="music-job-error" role="alert">{storageMigrationPlan.reasons.join(" ")}</p>}
+                      {storageMigrationPlan.possible && storageMigrationPlan.ollama_present ? (
+                        storageMigrationPlan.ollama_running
+                          ? <p className="music-hint">{t("storage.migration.ollamaRunning", { size: formatBackupSize(storageMigrationPlan.ollama_bytes) })}</p>
+                          : <p className="music-hint">{t("storage.migration.ollamaPlanned", { size: formatBackupSize(storageMigrationPlan.ollama_bytes) })}</p>
+                      ) : null}
+                      <div className="form-actions">
+                        {storageMigrationPlan.possible ? <button className="primary" type="button" disabled={busyAction !== null} onClick={() => void runStorageMigration()}>{busyAction === "storage-migration" ? t("storage.migration.copyingLabel") : t("storage.migration.start")}</button> : null}
+                        <button className="secondary" type="button" disabled={busyAction !== null} onClick={() => void switchStorageWithoutMigration()}>{t("storage.migration.switchOnly")}</button>
+                        <button className="secondary" type="button" disabled={busyAction !== null} onClick={() => { setStorageMigrationPlan(null); }}>{t("common.cancel")}</button>
+                      </div>
+                    </div>
+                  ) : null}
+                  {busyAction === "storage-migration" || busyAction === "storage-rollback" ? (
+                    <div className="storage-progress" role="status">
+                      <p className="music-hint">{t("storage.migration.copyingLabel")}</p>
+                      <progress value={storageMigrationProgress?.copied_bytes ?? 0} max={Math.max(1, storageMigrationProgress?.total_bytes ?? 1)} />
+                      <p className="music-hint">{formatBackupSize(storageMigrationProgress?.copied_bytes ?? 0)} / {formatBackupSize(storageMigrationProgress?.total_bytes ?? 0)} · {t("storage.migration.filesDone", { done: storageMigrationProgress?.copied_files ?? 0, total: storageMigrationProgress?.total_files ?? 0 })}</p>
+                      {storageMigrationProgress?.current ? <p className="music-hint storage-current">{storageMigrationProgress.current}</p> : null}
+                    </div>
+                  ) : null}
+                  {storageMigrationJournal ? (
+                    <div className="storage-journal" role="status" data-migration-phase={storageMigrationJournal.phase}>
+                      <h3>{t("storage.migration.journalTitle")}</h3>
+                      <p>{storageMigrationPhaseText(storageMigrationJournal)}</p>
+                      {storageMigrationJournal.cleanup_errors.length > 0 ? (
+                        <div>
+                          <ul className="cleanup-list">{storageMigrationJournal.cleanup_errors.map((message, index) => <li key={index}>{message}</li>)}</ul>
+                          <button className="secondary" type="button" disabled={busyAction !== null} onClick={() => void retryStorageCleanup()}>{t("storage.migration.retryCleanup")}</button>
+                        </div>
+                      ) : null}
+                      {storageMigrationJournal.ollama && storageMigrationJournal.ollama.state === "skipped_running" ? (
+                        <div>
+                          <p className="music-hint">{t("storage.migration.ollamaStillRunning")}</p>
+                          <button className="secondary" type="button" disabled={busyAction !== null} onClick={() => void retryStorageOllama()}>{t("storage.migration.retryOllama")}</button>
+                        </div>
+                      ) : null}
+                      {storageMigrationJournal.phase === "completed" && storageMigrationJournal.direction === "move" ? (
+                        storageRollbackConfirm ? (
+                          <div className="storage-rollback-confirm" role="alertdialog" aria-label={t("storage.migration.rollbackConfirmTitle")}>
+                            <p className="music-hint">{t("storage.migration.rollbackConfirmText", { target: storageMigrationJournal.source_root })}</p>
+                            <div className="form-actions">
+                              <button className="primary" type="button" disabled={busyAction !== null} onClick={() => void runStorageRollback()}>{t("storage.migration.rollbackConfirmButton")}</button>
+                              <button className="secondary" type="button" disabled={busyAction !== null} onClick={() => setStorageRollbackConfirm(false)}>{t("common.cancel")}</button>
+                            </div>
+                          </div>
+                        ) : (
+                          <button className="secondary" type="button" disabled={busyAction !== null} onClick={() => setStorageRollbackConfirm(true)}>{t("storage.migration.rollback")}</button>
+                        )
+                      ) : null}
+                      {storageMigrationJournal.phase === "completed" || storageMigrationJournal.phase === "rolled_back" || storageMigrationJournal.phase === "failed" ? (
+                        <button className="secondary" type="button" disabled={busyAction !== null} onClick={() => void dismissStorageJournal()}>{t("storage.migration.dismiss")}</button>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </>
               )}
+            </div>
+            <div className="panel narrow storage-cleanup-panel">
+              <div className="section-heading">
+                <div><h2>{t("cleanup.title")}</h2><p>{t("cleanup.text")}</p></div>
+                {storageInventory ? <span className="status-pill">{formatBackupSize(storageInventory.total_bytes)}</span> : null}
+              </div>
+              <p className="music-hint">{t("cleanup.hint")}</p>
+              <div className="form-actions">
+                <button className="secondary" type="button" disabled={busyAction !== null} onClick={() => void scanStorageInventory()}>{busyAction === "storage-inventory" ? t("cleanup.scanning") : t("cleanup.scan")}</button>
+                {storageInventory && storageInventory.candidates.length > 0 ? <button className="secondary" type="button" disabled={busyAction !== null || selectedCleanupIds.length === 0} onClick={() => setStorageInventoryConfirm(true)}>{t("cleanup.removeSelected", { count: selectedCleanupIds.length, size: formatBackupSize(selectedCleanupBytes) })}</button> : null}
+              </div>
+              {storageInventory ? (
+                <>
+                  <p className="music-hint">{t("cleanup.summary", { files: storageInventory.total_files, size: formatBackupSize(storageInventory.total_bytes) })}</p>
+                  {storageInventory.candidates.length === 0 ? <p className="music-hint">{t("cleanup.nothing")}</p> : (
+                    <ul className="cleanup-list">
+                      {storageInventory.candidates.map((candidate) => (
+                        <li key={candidate.id}>
+                          <label className="checkbox cleanup-item">
+                            <input type="checkbox" checked={Boolean(storageInventorySelection[candidate.id])} onChange={(event) => setStorageInventorySelection((current) => ({ ...current, [candidate.id]: event.target.checked }))} />
+                            <span>
+                              <strong>{candidate.id}</strong>
+                              <small>{t("cleanup.category." + candidate.category)} · {formatBackupSize(candidate.bytes)} · {candidate.reason}</small>
+                            </span>
+                          </label>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {storageInventory.duplicates.length > 0 ? (
+                    <div className="cleanup-duplicates">
+                      <h3>{t("cleanup.duplicatesTitle")}</h3>
+                      <p className="music-hint">{t("cleanup.duplicatesText", { size: formatBackupSize(storageInventory.duplicates_wasted_bytes), count: storageInventory.duplicates.length })}</p>
+                      <ul className="cleanup-list">
+                        {storageInventory.duplicates.map((group, index) => (
+                          <li key={index}><strong>{formatBackupSize(group.bytes)}</strong> · {group.files.join(", ")}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
+              {storageInventoryConfirm ? (
+                <div className="cleanup-confirm" role="alertdialog" aria-label={t("cleanup.confirmTitle")}>
+                  <p>{t("cleanup.confirmText", { count: selectedCleanupIds.length, size: formatBackupSize(selectedCleanupBytes) })}</p>
+                  <div className="form-actions">
+                    <button className="primary" type="button" disabled={busyAction !== null} onClick={() => void cleanStorageInventory()}>{t("cleanup.confirmButton")}</button>
+                    <button className="secondary" type="button" disabled={busyAction !== null} onClick={() => setStorageInventoryConfirm(false)}>{t("common.cancel")}</button>
+                  </div>
+                </div>
+              ) : null}
+              {storageInventoryReport ? (
+                <p className="music-hint" role="status">{t("cleanup.report", { removed: storageInventoryReport.removed.length, size: formatBackupSize(storageInventoryReport.freed_bytes) })}{storageInventoryReport.failed.length > 0 ? " " + t("cleanup.reportFailed", { count: storageInventoryReport.failed.length }) + " " + storageInventoryReport.failed.join("; ") : ""}</p>
+              ) : null}
             </div>
             <div className="panel narrow appearance-panel">
               <div className="section-heading">

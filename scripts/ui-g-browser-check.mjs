@@ -158,6 +158,15 @@ const mockSource = `
   };
   const plateValidation = { kind: "parametric", units: "mm", vertices: 452, faces: 904, watertight: true, is_volume: true, degenerate_faces: 0, euler_number: 2, mesh_volume_mm3: 19452.79, brep_volume_mm3: 19452.8, extents_mm: [80, 50, 5], expected_extents_mm: [80, 50, 5], step_solids: 1, step_volume_mm3: 19452.8, step_valid: true, tolerance_mm: 0.15, volume_tolerance_ratio: 0.01 };
   let storageLocation = { active_root: "D:/UAW", program_dir: "D:/UAW", settings_file: "D:/UAW/config/uaw.json", manual_root: null, pending_root: "D:/UAW", source: "portable", legacy_root: null, restart_required: false, warning: null };
+  let storageMigrationJournal = null;
+  let storageInventory = null;
+  let storageCleanupDone = false;
+  let dialogOpenResult = "D:/UAW-moved";
+  const mockStorageInventory = () => ({ root: "D:/UAW", generated_at_unix_ms: now, total_bytes: 43128247635, total_files: 166875, candidates: [{ id: "sandbox-tmp/FreeCAD", category: "temp", bytes: 5242880, files: 12, modified_at_unix_ms: now, reason: "Временные файлы песочницы движков и конвертации" }, { id: "downloads/OllamaSetup.exe", category: "downloads", bytes: 1048576, files: 1, modified_at_unix_ms: now, reason: "Старый скачанный файл или установщик старше 7 дней" }], candidates_bytes: 6291456, duplicates: [{ bytes: 1048576, files: ["sandbox-tmp/a.bin", "cache/a.bin"], wasted_bytes: 1048576 }], duplicates_wasted_bytes: 1048576 });
+  window.__UAW_MOCK_STORAGE__ = {
+    setLocation(value) { storageLocation = value; },
+    setJournal(value) { storageMigrationJournal = value; },
+  };
   let appUpdateStatus = { schema_version: 1, current_version: "0.1.0", source_url: "https://github.com/elaskmedia/UAW/releases/latest/download/latest.json", checked_at_unix_ms: null, available_version: null, notes: null, last_error: null };
   const cad = {
     engines: [
@@ -285,6 +294,35 @@ const mockSource = `
           return storageLocation;
         }
         case "storage_location_restart": return null;
+        case "plugin:dialog|open": return dialogOpenResult;
+        case "storage_migration_plan": {
+          const target = args?.path ?? "D:/UAW2";
+          return { source_root: storageLocation.active_root, target_root: target, possible: target !== storageLocation.active_root && target !== "D:/busy", reasons: target === "D:/busy" ? ["В выбранной папке уже есть файлы. Перенос возможен только в новую или пустую папку."] : [], entries: [{ name: "engines", is_dir: true, bytes: 24914475008, files: 166723, done: false, cleaned: false }], total_bytes: 43128247635, total_files: 166875, free_bytes: 200000000000, target_not_empty: false, target_has_data: false, ollama_source: "C:/Users/mock/.ollama/models", ollama_target: target + "/engine-data/ollama/models", ollama_bytes: 4683096738, ollama_files: 12, ollama_present: true, ollama_running: false, program_dir: storageLocation.program_dir, default_target: storageLocation.program_dir };
+        }
+        case "storage_migration_start": {
+          const target = args?.path ?? "D:/UAW2";
+          storageMigrationJournal = { schema: 1, direction: "move", phase: "awaiting_restart", source_root: storageLocation.active_root, target_root: target, previous_manual_root: storageLocation.manual_root, target_preexisted: false, created_at_unix_ms: now, updated_at_unix_ms: now, total_bytes: 43128247635, total_files: 166875, copied_bytes: 43128247635, copied_files: 166875, entries: [{ name: "engines", is_dir: true, bytes: 24914475008, files: 166723, done: true, cleaned: false }], ollama: { source: "C:/Users/mock/.ollama/models", target: target + "/engine-data/ollama/models", bytes: 4683096738, files: 12, state: "copied" }, error: null, cleanup_errors: [] };
+          storageLocation = { ...storageLocation, manual_root: target, pending_root: target, source: "manual", restart_required: target !== storageLocation.active_root, warning: null };
+          return storageMigrationJournal;
+        }
+        case "storage_migration_status": return storageMigrationJournal;
+        case "storage_migration_rollback": {
+          const target = storageMigrationJournal ? storageMigrationJournal.source_root : "D:/UAW";
+          const from = storageMigrationJournal ? storageMigrationJournal.target_root : "D:/UAW2";
+          storageMigrationJournal = { ...storageMigrationJournal, direction: "rollback", phase: "rollback_awaiting_restart", source_root: from, target_root: target };
+          storageLocation = { ...storageLocation, manual_root: null, pending_root: target, source: "portable", restart_required: target !== storageLocation.active_root, warning: null };
+          return storageMigrationJournal;
+        }
+        case "storage_migration_cleanup": return storageMigrationJournal;
+        case "storage_migration_ollama": return storageMigrationJournal;
+        case "storage_migration_dismiss": storageMigrationJournal = null; return null;
+        case "storage_inventory_scan": storageInventory = storageCleanupDone ? { ...mockStorageInventory(), candidates: [], candidates_bytes: 0, duplicates: [], duplicates_wasted_bytes: 0 } : mockStorageInventory(); return storageInventory;
+        case "storage_inventory_clean": {
+          const ids = Array.isArray(args?.ids) ? args.ids : [];
+          storageCleanupDone = true;
+          storageInventory = { ...mockStorageInventory(), candidates: mockStorageInventory().candidates.filter((item) => !ids.includes(item.id)) };
+          return { removed: ids, failed: [], freed_bytes: 6291456, freed_files: 13 };
+        }
         default: return [];
       }
     },
@@ -589,6 +627,43 @@ try {
   const appearanceLayout = await inspectLayout();
   check(appearanceLayout.documentWidth <= 1366 && appearanceLayout.overflow.length === 0 && appearanceLayout.sidebarOverflowX <= 1, "Appearance settings panel overflows: " + JSON.stringify(appearanceLayout));
   await capture("ui-g-settings-light");
+
+  // Этап 2: перенос данных и наведение порядка.
+  await evaluate("Array.from(document.querySelectorAll('.storage-location-panel button')).find((button) => button.textContent?.includes('Выбрать папку'))?.click()");
+  await waitFor("Boolean(document.querySelector('.storage-plan'))");
+  check(await evaluate("document.querySelector('.storage-plan')?.textContent?.includes('D:/UAW-moved') && Boolean(document.querySelector('.storage-plan button.primary')) && document.querySelector('.storage-plan')?.textContent?.includes('Переключить без переноса') && document.querySelector('.storage-plan')?.textContent?.includes('Перенести данные')"), "Storage migration plan dialog did not show the target folder and actions.");
+  const storagePlanLayout = await inspectLayout();
+  check(storagePlanLayout.documentWidth <= 1366 && storagePlanLayout.overflow.length === 0, "Storage migration plan overflows: " + JSON.stringify(storagePlanLayout));
+  await evaluate("document.querySelector('.storage-plan button.primary')?.click()");
+  await waitFor("Boolean(document.querySelector('.storage-journal[data-migration-phase=awaiting_restart]'))");
+  check(await evaluate("document.querySelector('.storage-journal')?.textContent?.includes('D:/UAW-moved') && document.querySelector('.storage-location-panel')?.textContent?.includes('Перезапустить UAW')"), "Storage migration result did not request a restart.");
+  const storageJournalLayout = await inspectLayout();
+  check(storageJournalLayout.documentWidth <= 1366 && storageJournalLayout.overflow.length === 0, "Storage migration journal overflows: " + JSON.stringify(storageJournalLayout));
+  await capture("ui-g-storage-migration");
+  await evaluate("Array.from(document.querySelectorAll('.storage-cleanup-panel button')).find((button) => button.textContent?.includes('Проверить лишние файлы'))?.click()");
+  await waitFor("Boolean(document.querySelector('.storage-cleanup-panel .cleanup-list'))");
+  check(await evaluate("document.querySelectorAll('.storage-cleanup-panel .cleanup-item').length === 2 && document.querySelector('.storage-cleanup-panel')?.textContent?.includes('Дубликаты') && document.querySelector('.storage-cleanup-panel')?.textContent?.includes('OllamaSetup.exe')"), "Storage cleanup inventory did not list leftovers and duplicates.");
+  await evaluate("Array.from(document.querySelectorAll('.storage-cleanup-panel button')).find((button) => button.textContent?.includes('Удалить выбранное'))?.click()");
+  await waitFor("Boolean(document.querySelector('.cleanup-confirm'))");
+  check(await evaluate("document.querySelector('.cleanup-confirm')?.textContent?.includes('Удалить выбранные файлы')"), "Cleanup confirmation did not appear.");
+  await evaluate("document.querySelector('.cleanup-confirm button.primary')?.click()");
+  await waitFor("Boolean(document.querySelector('.storage-cleanup-panel [role=status]'))");
+  check(await evaluate("document.querySelector('.storage-cleanup-panel [role=status]')?.textContent?.includes('Удалено') && document.querySelector('.storage-cleanup-panel')?.textContent?.includes('Лишних файлов не найдено')"), "Cleanup report did not show the removal result: " + await evaluate("document.querySelector('.storage-cleanup-panel')?.textContent"));
+  const cleanupLayout = await inspectLayout();
+  check(cleanupLayout.documentWidth <= 1366 && cleanupLayout.overflow.length === 0, "Storage cleanup panel overflows: " + JSON.stringify(cleanupLayout));
+  await capture("ui-g-storage-cleanup");
+
+  await reload();
+  await evaluate("window.__UAW_MOCK_STORAGE__.setLocation({ active_root: 'D:/UAW-moved', program_dir: 'D:/UAW', settings_file: 'D:/UAW/config/uaw.json', manual_root: 'D:/UAW-moved', pending_root: 'D:/UAW-moved', source: 'manual', legacy_root: null, restart_required: false, warning: null }); window.__UAW_MOCK_STORAGE__.setJournal({ schema: 1, direction: 'move', phase: 'completed', source_root: 'D:/UAW', target_root: 'D:/UAW-moved', previous_manual_root: null, target_preexisted: false, created_at_unix_ms: Date.now(), updated_at_unix_ms: Date.now(), total_bytes: 1000, total_files: 2, copied_bytes: 1000, copied_files: 2, entries: [{ name: 'engines', is_dir: true, bytes: 1000, files: 2, done: true, cleaned: true }], ollama: { source: 'C:/Users/mock/.ollama/models', target: 'D:/UAW-moved/engine-data/ollama/models', bytes: 10, files: 1, state: 'skipped_running' }, error: null, cleanup_errors: [] });");
+  await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.includes('Настройки'))?.click()");
+  await waitFor("Boolean(document.querySelector('.storage-journal[data-migration-phase=completed]'))");
+  check(await evaluate("document.querySelector('.storage-journal')?.textContent?.includes('Старая папка очищена') && Boolean(document.querySelector('.storage-journal')?.textContent?.includes('Перенести модели Ollama')) && Boolean(Array.from(document.querySelectorAll('.storage-journal button')).find((button) => button.textContent?.includes('Вернуть данные в прежнюю папку')))"), "Completed storage migration journal did not show cleanup, rollback and Ollama retry actions.");
+  await evaluate("Array.from(document.querySelectorAll('.storage-journal button')).find((button) => button.textContent?.includes('Вернуть данные в прежнюю папку'))?.click()");
+  await waitFor("Boolean(document.querySelector('.storage-rollback-confirm'))");
+  check(await evaluate("document.querySelector('.storage-rollback-confirm')?.textContent?.includes('D:/UAW')"), "Rollback confirmation did not mention the previous folder.");
+  await evaluate("document.querySelector('.storage-rollback-confirm button.primary')?.click()");
+  await waitFor("Boolean(document.querySelector('.storage-journal[data-migration-phase=rollback_awaiting_restart]'))");
+  check(await evaluate("document.querySelector('.storage-journal')?.textContent?.includes('Данные возвращены')"), "Storage rollback did not report the return to the previous folder.");
 
   await setStorage({ "uaw-advanced": "1" });
   await reload();
