@@ -12,7 +12,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -22,6 +22,84 @@ pub const REGISTRY_RELATIVE_PATH: &str = "metadata/local-models.json";
 pub const MIN_MODEL_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SAFETENSORS_HEADER_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_IGNORED_ENTRIES: usize = 512;
+const MAX_GGUF_METADATA_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_GGUF_STRING_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_GGUF_ARRAY_ITEMS: u64 = 16_000_000;
+
+/// Архитектуры GGUF, которые Ollama использует для локального текста и
+/// embeddings. Остальные форматы, например CLIP, UMT5, Stable Diffusion или
+/// видеомодели, не должны попадать в список текстовых моделей.
+const TEXT_GGUF_ARCHITECTURES: &[&str] = &[
+    "baichuan",
+    "bert",
+    "bloom",
+    "cohere2",
+    "command-r",
+    "dbrx",
+    "deepseek",
+    "deepseek2",
+    "deepseek3",
+    "deepseekocr",
+    "deepseekocr2",
+    "distilbert",
+    "ernie4_5",
+    "ernie4_5_moe",
+    "exaone",
+    "exaone4",
+    "falcon",
+    "gemma",
+    "gemma2",
+    "gemma3",
+    "gemma3n",
+    "glm4",
+    "glm4moe",
+    "gpt-oss",
+    "gpt2",
+    "gptj",
+    "gptneox",
+    "gptoss",
+    "granite",
+    "granitehybrid",
+    "hunyuan",
+    "hunyuan-vl",
+    "internlm2",
+    "jina-bert-v2",
+    "llama",
+    "llama4",
+    "minicpm",
+    "minicpm3",
+    "minicpmv",
+    "mistral",
+    "mixtral",
+    "mllama",
+    "mpt",
+    "nemotron",
+    "nomic-bert",
+    "nomic-bert-moe",
+    "olmo",
+    "olmo2",
+    "olmo3",
+    "phi",
+    "phi2",
+    "phi3",
+    "phi3v",
+    "qwen2",
+    "qwen2_5vl",
+    "qwen25vl",
+    "qwen2moe",
+    "qwen2vl",
+    "qwen3",
+    "qwen3moe",
+    "qwen3next",
+    "qwen3vl",
+    "qwen3vlmoe",
+    "roberta",
+    "smollm",
+    "smollm2",
+    "smollm3",
+    "starcoder",
+    "starcoder2",
+];
 
 pub const IMAGE_CUSTOM_PREFIX: &str = "custom-image-";
 pub const VIDEO_CUSTOM_ID: &str = "custom-video-wan22-ti2v-5b-fp16";
@@ -445,10 +523,51 @@ fn read_prefix(path: &Path, length: usize) -> Result<Vec<u8>, String> {
     Ok(buffer)
 }
 
-/// Проверяет настоящий формат safetensors: размер, заголовок JSON, описания
-/// тензоров и границы data_offsets. Пикл-файлы и переименованные архивы не
-/// принимаются.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SafetensorsRole {
+    ImageCheckpoint,
+    VideoDiffusion,
+    VideoTextEncoder,
+    VideoVae,
+    MusicAceStep,
+    MusicVae,
+    MusicEmbedding,
+    MusicLm,
+}
+
+#[derive(Debug)]
+struct SafetensorsHeader {
+    tensors: HashMap<String, Vec<u64>>,
+}
+
+impl SafetensorsHeader {
+    fn has(&self, name: &str) -> bool {
+        self.tensors.contains_key(name)
+    }
+
+    fn has_prefix(&self, prefix: &str) -> bool {
+        self.tensors.keys().any(|name| name.starts_with(prefix))
+    }
+
+    fn has_rank(&self, name: &str, rank: usize) -> bool {
+        self.tensors
+            .get(name)
+            .is_some_and(|shape| shape.len() == rank)
+    }
+}
+
+/// Проверяет формат safetensors: размер, заголовок JSON, описания тензоров и
+/// границы data_offsets. Пикл-файлы и переименованные архивы не принимаются.
 pub fn validate_safetensors(path: &Path) -> Result<(), String> {
+    inspect_safetensors(path).map(|_| ())
+}
+
+fn validate_safetensors_for(path: &Path, role: SafetensorsRole) -> Result<(), String> {
+    let header = inspect_safetensors(path)?;
+    validate_safetensors_role(&header, role)
+}
+
+fn inspect_safetensors(path: &Path) -> Result<SafetensorsHeader, String> {
     let metadata = fs::metadata(path).map_err(|error| format!("Файл недоступен: {error}"))?;
     if !metadata.is_file() {
         return Err("Это не файл модели.".to_owned());
@@ -481,6 +600,7 @@ pub fn validate_safetensors(path: &Path) -> Result<(), String> {
         .ok_or_else(|| "Файл не является моделью safetensors: заголовок не объект.".to_owned())?;
     let data_len = length - 8 - header_len;
     let mut tensors = 0usize;
+    let mut tensor_shapes = HashMap::new();
     let mut maximum_end = 0u64;
     for (name, value) in object {
         if name == "__metadata__" {
@@ -500,6 +620,11 @@ pub fn validate_safetensors(path: &Path) -> Result<(), String> {
             .get("shape")
             .and_then(Value::as_array)
             .is_some_and(|shape| shape.iter().all(Value::is_u64));
+        let shape: Vec<u64> = tensor
+            .get("shape")
+            .and_then(Value::as_array)
+            .map(|shape| shape.iter().filter_map(Value::as_u64).collect())
+            .unwrap_or_default();
         let offsets = tensor
             .get("data_offsets")
             .and_then(Value::as_array)
@@ -521,15 +646,164 @@ pub fn validate_safetensors(path: &Path) -> Result<(), String> {
             ));
         }
         tensors += 1;
+        tensor_shapes.insert(name.clone(), shape);
         maximum_end = maximum_end.max(end);
     }
     if tensors == 0 || maximum_end == 0 {
         return Err("Файл не содержит весов модели.".to_owned());
     }
-    Ok(())
+    Ok(SafetensorsHeader {
+        tensors: tensor_shapes,
+    })
 }
 
-pub fn validate_gguf(path: &Path) -> Result<(), String> {
+fn validate_safetensors_role(
+    header: &SafetensorsHeader,
+    role: SafetensorsRole,
+) -> Result<(), String> {
+    match role {
+        SafetensorsRole::ImageCheckpoint => {
+            let diffusion = header.has_prefix("model.diffusion_model.");
+            let vae = header.has_prefix("first_stage_model.") || header.has_prefix("vae.");
+            let text = header.has_prefix("cond_stage_model.")
+                || header.has_prefix("conditioner.embedders.")
+                || header.has_prefix("text_encoders.");
+            if diffusion && vae && text {
+                return Ok(());
+            }
+            let mut missing = Vec::new();
+            if !diffusion {
+                missing.push("диффузионной модели");
+            }
+            if !vae {
+                missing.push("VAE");
+            }
+            if !text {
+                missing.push("текстового энкодера");
+            }
+            Err(format!(
+                "Файл не является полным checkpoint модели изображений: не найдены компоненты {}. Текстовый checkpoint, LoRA или отдельный VAE не подходит.",
+                missing.join(", ")
+            ))
+        }
+        SafetensorsRole::VideoDiffusion => {
+            let required = [
+                "patch_embedding.weight",
+                "text_embedding.0.weight",
+                "time_embedding.0.weight",
+                "head.head.weight",
+            ];
+            let blocks = header.has_prefix("blocks.0.self_attn.")
+                || header.has_prefix("blocks.0.attn.")
+                || header.has_prefix("blocks.0.cross_attn.");
+            let missing: Vec<&str> = required
+                .iter()
+                .filter(|name| !header.has(name))
+                .copied()
+                .collect();
+            if blocks && missing.is_empty() {
+                return Ok(());
+            }
+            let mut detail = missing.join(", ");
+            if !blocks {
+                if !detail.is_empty() {
+                    detail.push_str(", ");
+                }
+                detail.push_str("блоки blocks.0.self_attn.*");
+            }
+            Err(format!(
+                "Файл не является диффузионной моделью Wan2.2 TI2V-5B: не найдены характерные тензоры {detail}."
+            ))
+        }
+        SafetensorsRole::VideoTextEncoder => {
+            let present = header.has("shared.weight")
+                && header.has("encoder.final_layer_norm.weight")
+                && header.has_prefix("encoder.block.0.layer.0.SelfAttention.");
+            if present {
+                Ok(())
+            } else {
+                Err("Файл не является текстовым энкодером UMT5 XXL: не найдены encoder.block.*, shared.weight и итоговая норма.".to_owned())
+            }
+        }
+        SafetensorsRole::VideoVae => {
+            let required = [
+                "conv1.weight",
+                "encoder.conv1.weight",
+                "decoder.conv1.weight",
+                "decoder.head.2.weight",
+            ];
+            if required.iter().all(|name| header.has_rank(name, 5)) {
+                Ok(())
+            } else {
+                Err("Файл не является трёхмерным VAE Wan2.2: не найдены обязательные пятимерные свёрточные слои.".to_owned())
+            }
+        }
+        SafetensorsRole::MusicAceStep => {
+            let present = header.has("decoder.condition_embedder.weight")
+                && header.has("decoder.layers.0.cross_attn.q_proj.weight")
+                && header.has_prefix("decoder.layers.0.");
+            if present {
+                Ok(())
+            } else {
+                Err("Файл не является основной моделью ACE-Step 1.5 turbo: не найдены decoder.layers.* и decoder.condition_embedder.*.".to_owned())
+            }
+        }
+        SafetensorsRole::MusicVae => {
+            let present = header.has("decoder.block.0.conv_t1.weight_v")
+                && header.has("decoder.block.0.res_unit1.conv1.weight_v")
+                && header.has("decoder.block.0.snake1.alpha");
+            if present {
+                Ok(())
+            } else {
+                Err(
+                    "Файл не является аудио-VAE ACE-Step: не найдены блоки decoder.block.0.*."
+                        .to_owned(),
+                )
+            }
+        }
+        SafetensorsRole::MusicEmbedding => {
+            let present = header.has("embed_tokens.weight")
+                && header.has("layers.0.self_attn.q_proj.weight")
+                && header.has("layers.0.mlp.gate_proj.weight");
+            if present {
+                Ok(())
+            } else {
+                Err("Файл не является embedding-моделью Qwen3-Embedding-0.6B: нужны тензоры embed_tokens.* и layers.0.* без префикса model.".to_owned())
+            }
+        }
+        SafetensorsRole::MusicLm => {
+            let present = header.has("model.embed_tokens.weight")
+                && header.has("model.layers.0.self_attn.q_proj.weight")
+                && header.has("model.layers.0.mlp.gate_proj.weight");
+            if present {
+                Ok(())
+            } else {
+                Err("Файл не является языковой моделью acestep-5Hz-lm-0.6B: нужны тензоры model.embed_tokens.* и model.layers.0.*.".to_owned())
+            }
+        }
+    }
+}
+
+fn video_safetensors_role(role: &str) -> Result<SafetensorsRole, String> {
+    match role {
+        "diffusion" => Ok(SafetensorsRole::VideoDiffusion),
+        "text_encoder" => Ok(SafetensorsRole::VideoTextEncoder),
+        "vae" => Ok(SafetensorsRole::VideoVae),
+        _ => Err(format!("Неизвестное назначение видео-файла: {role}.")),
+    }
+}
+
+fn music_safetensors_role(directory: &str) -> Result<SafetensorsRole, String> {
+    match directory {
+        "acestep-v15-turbo" => Ok(SafetensorsRole::MusicAceStep),
+        "vae" => Ok(SafetensorsRole::MusicVae),
+        "Qwen3-Embedding-0.6B" => Ok(SafetensorsRole::MusicEmbedding),
+        "acestep-5Hz-lm-0.6B" => Ok(SafetensorsRole::MusicLm),
+        _ => Err(format!("Неизвестная папка весов ACE-Step: {directory}.")),
+    }
+}
+
+fn validate_gguf(path: &Path) -> Result<(), String> {
     let metadata = fs::metadata(path).map_err(|error| format!("Файл недоступен: {error}"))?;
     if !metadata.is_file() {
         return Err("Это не файл модели.".to_owned());
@@ -554,7 +828,166 @@ pub fn validate_gguf(path: &Path) -> Result<(), String> {
     if tensor_count == 0 || tensor_count > 10_000_000 || kv_count > 10_000_000 {
         return Err("Файл GGUF повреждён: неверное число тензоров или параметров.".to_owned());
     }
+    let Some(architecture) = read_gguf_architecture(path)? else {
+        return Err("Файл GGUF не содержит общую архитектуру general.architecture. Нельзя подтвердить, что это текстовая модель.".to_owned());
+    };
+    let normalized = architecture.to_ascii_lowercase();
+    if !TEXT_GGUF_ARCHITECTURES.contains(&normalized.as_str()) {
+        return Err(format!(
+            "Файл GGUF относится к архитектуре «{architecture}» и не подходит для локальной текстовой модели Ollama. Нужен чат или embedding GGUF."
+        ));
+    }
     Ok(())
+}
+
+fn gguf_fixed_size(kind: u32) -> Option<u64> {
+    match kind {
+        0 | 1 | 7 => Some(1),
+        2..=3 => Some(2),
+        4..=6 => Some(4),
+        10..=12 => Some(8),
+        _ => None,
+    }
+}
+
+struct GgufMetadataReader<R> {
+    reader: R,
+    remaining: u64,
+}
+
+impl<R: Read> GgufMetadataReader<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            reader,
+            remaining: MAX_GGUF_METADATA_BYTES,
+        }
+    }
+
+    fn take(&mut self, count: u64) -> Result<Vec<u8>, String> {
+        if count > self.remaining {
+            return Err("Файл GGUF повреждён: метаданные слишком велики или обрезаны.".to_owned());
+        }
+        self.remaining -= count;
+        let mut bytes = vec![0u8; count as usize];
+        self.reader
+            .read_exact(&mut bytes)
+            .map_err(|_| "Файл GGUF повреждён: не удалось прочитать метаданные.".to_owned())?;
+        Ok(bytes)
+    }
+
+    fn skip(&mut self, count: u64) -> Result<(), String> {
+        if count > self.remaining {
+            return Err("Файл GGUF повреждён: метаданные слишком велики или обрезаны.".to_owned());
+        }
+        self.remaining -= count;
+        let mut left = count;
+        let mut buffer = [0u8; 8192];
+        while left > 0 {
+            let chunk = left.min(buffer.len() as u64) as usize;
+            self.reader
+                .read_exact(&mut buffer[..chunk])
+                .map_err(|_| "Файл GGUF повреждён: не удалось прочитать метаданные.".to_owned())?;
+            left -= chunk as u64;
+        }
+        Ok(())
+    }
+
+    fn read_u32(&mut self) -> Result<u32, String> {
+        let bytes = self.take(4)?;
+        Ok(u32::from_le_bytes(bytes.try_into().unwrap_or([0; 4])))
+    }
+
+    fn read_u64(&mut self) -> Result<u64, String> {
+        let bytes = self.take(8)?;
+        Ok(u64::from_le_bytes(bytes.try_into().unwrap_or([0; 8])))
+    }
+
+    fn read_string(&mut self) -> Result<String, String> {
+        let length = self.read_u64()?;
+        if length > MAX_GGUF_STRING_BYTES {
+            return Err("Файл GGUF повреждён: слишком длинная строка метаданных.".to_owned());
+        }
+        let bytes = self.take(length)?;
+        String::from_utf8(bytes)
+            .map_err(|_| "Файл GGUF повреждён: строка метаданных не в UTF-8.".to_owned())
+    }
+
+    fn skip_value(&mut self, kind: u32, depth: u8) -> Result<(), String> {
+        if let Some(size) = gguf_fixed_size(kind) {
+            return self.skip(size);
+        }
+        match kind {
+            8 => {
+                let length = self.read_u64()?;
+                if length > MAX_GGUF_STRING_BYTES {
+                    return Err(
+                        "Файл GGUF повреждён: слишком длинная строка метаданных.".to_owned()
+                    );
+                }
+                self.skip(length)
+            }
+            9 => {
+                let element = self.read_u32()?;
+                let count = self.read_u64()?;
+                if count > MAX_GGUF_ARRAY_ITEMS {
+                    return Err(
+                        "Файл GGUF повреждён: слишком большой массив метаданных.".to_owned()
+                    );
+                }
+                if let Some(size) = gguf_fixed_size(element) {
+                    let bytes = count.checked_mul(size).ok_or_else(|| {
+                        "Файл GGUF повреждён: переполнение размера массива метаданных.".to_owned()
+                    })?;
+                    self.skip(bytes)
+                } else {
+                    if depth >= 8 {
+                        return Err(
+                            "Файл GGUF повреждён: слишком глубокая вложенность метаданных."
+                                .to_owned(),
+                        );
+                    }
+                    for _ in 0..count {
+                        self.skip_value(element, depth + 1)?;
+                    }
+                    Ok(())
+                }
+            }
+            _ => Err(format!(
+                "Файл GGUF повреждён: неизвестный тип значения метаданных {kind}."
+            )),
+        }
+    }
+}
+
+fn read_gguf_architecture(path: &Path) -> Result<Option<String>, String> {
+    let mut file = File::open(path).map_err(|error| format!("Не удалось открыть файл: {error}"))?;
+    let mut prefix = [0u8; 24];
+    file.read_exact(&mut prefix)
+        .map_err(|_| "Файл GGUF повреждён: не удалось прочитать заголовок.".to_owned())?;
+    let version = u32::from_le_bytes([prefix[4], prefix[5], prefix[6], prefix[7]]);
+    if version < 2 {
+        return Ok(None);
+    }
+    let kv_count = u64::from_le_bytes(prefix[16..24].try_into().unwrap_or([0; 8]));
+    let mut reader = GgufMetadataReader::new(BufReader::new(file));
+    for _ in 0..kv_count.min(4096) {
+        let key = reader.read_string()?;
+        let kind = reader.read_u32()?;
+        if key == "general.architecture" {
+            if kind != 8 {
+                return Err(
+                    "Файл GGUF повреждён: general.architecture должен быть строкой.".to_owned(),
+                );
+            }
+            let architecture = reader.read_string()?;
+            if architecture.is_empty() {
+                return Err("Файл GGUF повреждён: архитектура не указана.".to_owned());
+            }
+            return Ok(Some(architecture));
+        }
+        reader.skip_value(kind, 0)?;
+    }
+    Ok(None)
 }
 
 pub(crate) fn validate_cad_file(path: &Path, kind: &str) -> Result<(), String> {
@@ -731,8 +1164,9 @@ fn valid_safetensors_file(
     storage_root: &Path,
     path: &Path,
     cache: &FileCache,
+    role: SafetensorsRole,
 ) -> Result<LocalModelFileView, String> {
-    validate_safetensors(path)?;
+    validate_safetensors_for(path, role)?;
     build_file(
         storage_root,
         &FileSpec {
@@ -819,7 +1253,7 @@ fn scan_image(
             records.push(primary_record(id, LocalModelKind::Image, display_name, vec![file], "incompatible", Some("Формат файла не поддерживается. Для моделей изображений нужен файл .safetensors.".to_owned()), old, None, &path));
             continue;
         }
-        match valid_safetensors_file(storage_root, &path, cache) {
+        match valid_safetensors_file(storage_root, &path, cache, SafetensorsRole::ImageCheckpoint) {
             Ok(file) => records.push(primary_record(
                 id,
                 LocalModelKind::Image,
@@ -916,7 +1350,14 @@ fn scan_video(
             continue;
         }
         any_expected = true;
-        match validate_safetensors(&path).and_then(|_| {
+        let role = match video_safetensors_role(file.role) {
+            Ok(role) => role,
+            Err(reason) => {
+                invalid.push(format!("{}: {reason}", file.file_name));
+                continue;
+            }
+        };
+        match validate_safetensors_for(&path, role).and_then(|_| {
             build_file(
                 storage_root,
                 &FileSpec {
@@ -1094,7 +1535,14 @@ fn inspect_music(
             continue;
         }
         for weight in weights {
-            match validate_safetensors(&weight) {
+            let role = match music_safetensors_role(directory) {
+                Ok(role) => role,
+                Err(reason) => {
+                    invalid.push(format!("{directory}: {reason}"));
+                    continue;
+                }
+            };
+            match validate_safetensors_for(&weight, role) {
                 Ok(()) => match build_file(
                     storage_root,
                     &FileSpec {
@@ -1903,12 +2351,20 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    fn sparse_model(path: &Path, tensor_bytes: u64) {
-        let header = format!(
-            "{{\"weight\": {{\"dtype\": \"F16\", \"shape\": [1, {}], \"data_offsets\": [0, {}]}}}}",
-            tensor_bytes / 2,
-            tensor_bytes
-        );
+    fn sparse_tensors(path: &Path, tensors: &[(&str, &[u64])], tensor_bytes: u64) {
+        let mut header = serde_json::Map::new();
+        for (index, (name, shape)) in tensors.iter().enumerate() {
+            let end = if index == 0 { tensor_bytes } else { 0 };
+            header.insert(
+                (*name).to_owned(),
+                serde_json::json!({
+                    "dtype": "F16",
+                    "shape": shape,
+                    "data_offsets": [0, end]
+                }),
+            );
+        }
+        let header = Value::Object(header).to_string();
         let mut file = File::create(path).expect("create model");
         file.write_all(&(header.len() as u64).to_le_bytes())
             .expect("write header length");
@@ -1917,13 +2373,131 @@ mod tests {
             .expect("set length");
     }
 
-    fn gguf(path: &Path) {
+    fn sparse_model(path: &Path, tensor_bytes: u64) {
+        sparse_tensors(path, &[("weight", &[1, tensor_bytes / 2])], tensor_bytes);
+    }
+
+    fn image_checkpoint_model(path: &Path, tensor_bytes: u64) {
+        sparse_tensors(
+            path,
+            &[
+                (
+                    "model.diffusion_model.input_blocks.0.0.weight",
+                    &[320, 4, 3, 3],
+                ),
+                ("first_stage_model.decoder.conv_in.weight", &[512, 4, 3, 3]),
+                (
+                    "cond_stage_model.transformer.text_model.embeddings.token_embedding.weight",
+                    &[49_408, 768],
+                ),
+            ],
+            tensor_bytes,
+        );
+    }
+
+    fn video_role_model(path: &Path, directory: &str, tensor_bytes: u64) {
+        match directory {
+            "diffusion_models" => sparse_tensors(
+                path,
+                &[
+                    ("patch_embedding.weight", &[3072, 48, 1, 2, 2]),
+                    ("text_embedding.0.weight", &[3072, 4096]),
+                    ("time_embedding.0.weight", &[3072, 256]),
+                    ("blocks.0.self_attn.q.weight", &[3072, 3072]),
+                    ("head.head.weight", &[16, 3072]),
+                ],
+                tensor_bytes,
+            ),
+            "text_encoders" => sparse_tensors(
+                path,
+                &[
+                    ("shared.weight", &[32_128, 4096]),
+                    (
+                        "encoder.block.0.layer.0.SelfAttention.q.weight",
+                        &[64, 4096],
+                    ),
+                    ("encoder.final_layer_norm.weight", &[4096]),
+                ],
+                tensor_bytes,
+            ),
+            "vae" => sparse_tensors(
+                path,
+                &[
+                    ("conv1.weight", &[96, 96, 1, 1, 1]),
+                    ("encoder.conv1.weight", &[160, 12, 3, 3, 3]),
+                    ("decoder.conv1.weight", &[1024, 48, 3, 3, 3]),
+                    ("decoder.head.2.weight", &[12, 256, 3, 3, 3]),
+                ],
+                tensor_bytes,
+            ),
+            _ => panic!("unknown video role fixture: {directory}"),
+        }
+    }
+
+    fn music_role_model(path: &Path, directory: &str, tensor_bytes: u64) {
+        match directory {
+            "acestep-v15-turbo" => sparse_tensors(
+                path,
+                &[
+                    ("decoder.condition_embedder.weight", &[2048, 2048]),
+                    ("decoder.layers.0.cross_attn.q_proj.weight", &[2048, 2048]),
+                ],
+                tensor_bytes,
+            ),
+            "vae" => sparse_tensors(
+                path,
+                &[
+                    ("decoder.block.0.conv_t1.weight_v", &[2048, 1024, 20]),
+                    ("decoder.block.0.res_unit1.conv1.weight_v", &[1024, 1024, 7]),
+                    ("decoder.block.0.snake1.alpha", &[1, 1024, 1]),
+                ],
+                tensor_bytes,
+            ),
+            "Qwen3-Embedding-0.6B" => sparse_tensors(
+                path,
+                &[
+                    ("embed_tokens.weight", &[151_669, 1024]),
+                    ("layers.0.self_attn.q_proj.weight", &[2048, 1024]),
+                    ("layers.0.mlp.gate_proj.weight", &[3072, 1024]),
+                ],
+                tensor_bytes,
+            ),
+            "acestep-5Hz-lm-0.6B" => sparse_tensors(
+                path,
+                &[
+                    ("model.embed_tokens.weight", &[217_204, 1024]),
+                    ("model.layers.0.self_attn.q_proj.weight", &[2048, 1024]),
+                    ("model.layers.0.mlp.gate_proj.weight", &[3072, 1024]),
+                ],
+                tensor_bytes,
+            ),
+            _ => panic!("unknown music role fixture: {directory}"),
+        }
+    }
+
+    fn write_gguf_string(file: &mut File, value: &str) {
+        file.write_all(&(value.len() as u64).to_le_bytes())
+            .expect("string length");
+        file.write_all(value.as_bytes()).expect("string value");
+    }
+
+    fn gguf_with_architecture(path: &Path, architecture: Option<&str>) {
         let mut file = File::create(path).expect("create gguf");
         file.write_all(b"GGUF").expect("magic");
         file.write_all(&3u32.to_le_bytes()).expect("version");
         file.write_all(&1u64.to_le_bytes()).expect("tensors");
-        file.write_all(&1u64.to_le_bytes()).expect("kv");
+        file.write_all(&(u64::from(architecture.is_some())).to_le_bytes())
+            .expect("kv");
+        if let Some(architecture) = architecture {
+            write_gguf_string(&mut file, "general.architecture");
+            file.write_all(&8u32.to_le_bytes()).expect("string type");
+            write_gguf_string(&mut file, architecture);
+        }
         file.set_len(MIN_MODEL_BYTES).expect("set length");
+    }
+
+    fn gguf(path: &Path) {
+        gguf_with_architecture(path, Some("llama"));
     }
 
     #[test]
@@ -1967,13 +2541,32 @@ mod tests {
     }
 
     #[test]
+    fn gguf_validation_requires_a_text_capable_architecture() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let image = dir.path().join("clip.gguf");
+        gguf_with_architecture(&image, Some("clip"));
+        let error = validate_gguf(&image).expect_err("CLIP must be rejected for text");
+        assert!(error.contains("clip"), "{error}");
+        assert!(error.contains("текстовой модели"), "{error}");
+
+        let unknown = dir.path().join("unknown.gguf");
+        gguf_with_architecture(&unknown, None);
+        let error = validate_gguf(&unknown).expect_err("architecture is required");
+        assert!(error.contains("general.architecture"), "{error}");
+
+        let qwen = dir.path().join("qwen.gguf");
+        gguf_with_architecture(&qwen, Some("qwen3"));
+        validate_gguf(&qwen).expect("Qwen3 text architecture");
+    }
+
+    #[test]
     fn image_scan_registers_own_model_with_provenance_and_survives_reload() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let models = ensure_location(root, LocalModelKind::Image).expect("location");
         let folder = PathBuf::from(&models.directories[0].path);
         let file = folder.join("my-style.safetensors");
-        sparse_model(&file, MIN_MODEL_BYTES);
+        image_checkpoint_model(&file, MIN_MODEL_BYTES);
 
         let first = scan_models(root, LocalModelKind::Image).expect("scan");
         let record = first
@@ -1995,6 +2588,37 @@ mod tests {
             again.models[0].verified_at_unix_ms,
             record.verified_at_unix_ms
         );
+    }
+
+    #[test]
+    fn image_scan_rejects_a_text_checkpoint_even_with_safetensors_extension() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let location = ensure_location(root, LocalModelKind::Image).expect("location");
+        let folder = PathBuf::from(&location.directories[0].path);
+        let file = folder.join("qwen-chat.safetensors");
+        sparse_tensors(
+            &file,
+            &[
+                ("model.embed_tokens.weight", &[151_936, 1536]),
+                ("model.layers.0.self_attn.q_proj.weight", &[1536, 1536]),
+                ("model.layers.0.mlp.gate_proj.weight", &[8960, 1536]),
+                ("model.norm.weight", &[1536]),
+            ],
+            MIN_MODEL_BYTES,
+        );
+
+        let scanned = scan_models(root, LocalModelKind::Image).expect("scan");
+        let record = scanned
+            .models
+            .iter()
+            .find(|item| item.name == "qwen-chat")
+            .expect("record");
+        assert_eq!(record.status, "incompatible");
+        let reason = record.reason.as_deref().unwrap_or_default();
+        assert!(reason.contains("checkpoint модели изображений"), "{reason}");
+        assert!(reason.contains("VAE"), "{reason}");
+        assert!(ready_image_model(root, &record.id).is_err());
     }
 
     #[test]
@@ -2057,7 +2681,7 @@ mod tests {
         let first = base
             .join(model.files[0].directory)
             .join(model.files[0].file_name);
-        sparse_model(&first, MIN_MODEL_BYTES);
+        video_role_model(&first, model.files[0].directory, MIN_MODEL_BYTES);
         let partial = scan_models(root, LocalModelKind::Video).expect("scan");
         let record = partial
             .models
@@ -2073,8 +2697,9 @@ mod tests {
         assert_eq!(location.directories.len(), 3);
 
         for file in &model.files[1..] {
-            sparse_model(
+            video_role_model(
                 &base.join(file.directory).join(file.file_name),
+                file.directory,
                 MIN_MODEL_BYTES,
             );
         }
@@ -2087,6 +2712,46 @@ mod tests {
         assert_eq!(record.status, "ready", "{:?}", record.reason);
         assert_eq!(record.files.len(), 3);
         ready_video_model(root, VIDEO_CUSTOM_ID).expect("ready for job");
+    }
+
+    #[test]
+    fn video_roles_reject_a_text_model_with_the_expected_file_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        ensure_location(root, LocalModelKind::Video).expect("location");
+        let base = comfy_models_dir(root);
+        let model = &crate::video::catalog()[0];
+        let diffusion = base
+            .join(model.files[0].directory)
+            .join(model.files[0].file_name);
+        sparse_tensors(
+            &diffusion,
+            &[
+                ("model.embed_tokens.weight", &[151_936, 1536]),
+                ("model.layers.0.self_attn.q_proj.weight", &[1536, 1536]),
+                ("model.norm.weight", &[1536]),
+            ],
+            MIN_MODEL_BYTES,
+        );
+        for file in &model.files[1..] {
+            video_role_model(
+                &base.join(file.directory).join(file.file_name),
+                file.directory,
+                MIN_MODEL_BYTES,
+            );
+        }
+
+        let scanned = scan_models(root, LocalModelKind::Video).expect("scan");
+        let record = scanned
+            .models
+            .iter()
+            .find(|item| item.id == VIDEO_CUSTOM_ID)
+            .expect("custom video");
+        assert_eq!(record.status, "incompatible");
+        let reason = record.reason.as_deref().unwrap_or_default();
+        assert!(reason.contains("Wan2.2 TI2V-5B"), "{reason}");
+        assert!(reason.contains("patch_embedding.weight"), "{reason}");
+        assert!(ready_video_model(root, VIDEO_CUSTOM_ID).is_err());
     }
 
     #[test]
@@ -2124,8 +2789,9 @@ mod tests {
         let checkpoints = install.join("checkpoints");
         fs::create_dir_all(checkpoints.join("acestep-v15-turbo")).expect("dir");
         fs::write(checkpoints.join("acestep-v15-turbo/config.json"), b"{}").expect("config");
-        sparse_model(
+        music_role_model(
             &checkpoints.join("acestep-v15-turbo/model.safetensors"),
+            "acestep-v15-turbo",
             MIN_MODEL_BYTES,
         );
         let scanned = scan_models(root, LocalModelKind::Music).expect("scan");
@@ -2141,7 +2807,11 @@ mod tests {
             let folder = checkpoints.join(directory);
             fs::create_dir_all(&folder).expect("folder");
             fs::write(folder.join("config.json"), b"{}").expect("config");
-            sparse_model(&folder.join("model.safetensors"), MIN_MODEL_BYTES);
+            music_role_model(
+                &folder.join("model.safetensors"),
+                directory,
+                MIN_MODEL_BYTES,
+            );
         }
         let ready = scan_models(root, LocalModelKind::Music).expect("rescan");
         let record = ready
@@ -2152,6 +2822,44 @@ mod tests {
         assert_eq!(record.status, "ready", "{:?}", record.reason);
         assert_eq!(record.sha256.len(), 64);
         ensure_music_profile(root).expect("profile ready");
+    }
+
+    #[test]
+    fn music_profile_rejects_swapped_embedding_and_language_models() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let install = root.join("engines/acestep/ace-portable");
+        fs::create_dir_all(install.join("acestep")).expect("engine");
+        fs::create_dir_all(install.join("python_embeded")).expect("python");
+        fs::write(install.join("acestep/api_server.py"), b"# stub").expect("api");
+        fs::write(install.join("python_embeded/python.exe"), b"stub").expect("exe");
+        let checkpoints = install.join("checkpoints");
+        for (directory, _) in MUSIC_PROFILE_DIRS {
+            let folder = checkpoints.join(directory);
+            fs::create_dir_all(&folder).expect("folder");
+            fs::write(folder.join("config.json"), b"{}").expect("config");
+            let fixture_directory = if *directory == "acestep-5Hz-lm-0.6B" {
+                "Qwen3-Embedding-0.6B"
+            } else {
+                directory
+            };
+            music_role_model(
+                &folder.join("model.safetensors"),
+                fixture_directory,
+                MIN_MODEL_BYTES,
+            );
+        }
+
+        let scanned = scan_models(root, LocalModelKind::Music).expect("scan");
+        let record = scanned
+            .models
+            .iter()
+            .find(|item| item.id == MUSIC_CUSTOM_ID)
+            .expect("music record");
+        assert_eq!(record.status, "incompatible");
+        let reason = record.reason.as_deref().unwrap_or_default();
+        assert!(reason.contains("acestep-5Hz-lm-0.6B"), "{reason}");
+        assert!(ensure_music_profile(root).is_err());
     }
 
     #[test]
