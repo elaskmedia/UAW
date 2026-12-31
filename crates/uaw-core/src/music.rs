@@ -330,6 +330,9 @@ impl MusicService {
 
     pub fn enqueue_job(&self, input: MusicCreateInput) -> Result<MusicJobView, String> {
         let request = self.normalize(input)?;
+        if self.engine.is_some() {
+            crate::local_models::ensure_music_profile(self.storage.canonical())?;
+        }
         if self.check_resources {
             self.check_local_resources()?;
         }

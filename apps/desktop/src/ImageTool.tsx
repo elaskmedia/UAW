@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Icon } from "./Icon";
 import { useI18n } from "./i18n";
+import { LocalModelsPanel, useLocalModels, type LocalModel } from "./LocalModels";
 import { Select } from "./Select";
 
 type ImageModelView = {
@@ -24,6 +25,9 @@ type ImageModelView = {
   resource_state: string;
   resource_note: string;
   recommended: boolean;
+  custom?: boolean;
+  custom_status?: string;
+  path?: string;
 };
 
 type ImageModelCatalogView = {
@@ -125,6 +129,7 @@ export function ImageTool({ onOpenSetup }: { onOpenSetup?: () => void }) {
   const [previewErrors, setPreviewErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const localModels = useLocalModels("image");
 
   const refresh = useCallback(async () => {
     try {
@@ -157,7 +162,35 @@ export function ImageTool({ onOpenSetup }: { onOpenSetup?: () => void }) {
     };
   }, [refresh]);
 
-  const models = useMemo(() => ensureArray<ImageModelView>(catalog?.models), [catalog]);
+  const models = useMemo<ImageModelView[]>(() => {
+    const catalogModels = ensureArray<ImageModelView>(catalog?.models);
+    const customModels: ImageModelView[] = (localModels.view?.models ?? [])
+      .filter((model: LocalModel) => !model.hidden)
+      .map((model: LocalModel) => ({
+        id: model.id,
+        name: model.name,
+        description: t("localModels.imageModelDescription"),
+        file_name: model.file_name,
+        homepage: "",
+        license: t("localModels.ownLicense"),
+        sha256: model.sha256,
+        size_bytes: model.size_bytes,
+        min_ram_bytes: 0,
+        recommended_vram_bytes: 0,
+        recommended_width: 512,
+        recommended_height: 512,
+        installed: model.status === "ready",
+        integrity: model.status,
+        compatible: model.status === "ready",
+        resource_state: "custom",
+        resource_note: model.reason ?? "",
+        recommended: false,
+        custom: true,
+        custom_status: model.status,
+        path: model.path,
+      }));
+    return [...catalogModels, ...customModels];
+  }, [catalog, localModels.view, t]);
   useEffect(() => {
     if (!models.length) return;
     setSelectedModelId((current) => {
@@ -208,7 +241,7 @@ export function ImageTool({ onOpenSetup }: { onOpenSetup?: () => void }) {
   }
 
   async function downloadModel() {
-    if (!selectedModel) return;
+    if (!selectedModel || selectedModel.custom) return;
     const operationId = "image-model-" + Date.now();
     setDownloadOperation(operationId);
     setDownloadingModelId(selectedModel.id);
@@ -250,7 +283,7 @@ export function ImageTool({ onOpenSetup }: { onOpenSetup?: () => void }) {
   }
 
   async function removeModel() {
-    if (!selectedModel || !window.confirm(t("imageModels.confirmRemove", { name: selectedModel.name }))) return;
+    if (!selectedModel || selectedModel.custom || !window.confirm(t("imageModels.confirmRemove", { name: selectedModel.name }))) return;
     await run("model-remove", async () => {
       await invoke("p5_image_model_remove", { modelId: selectedModel.id });
       setNotice(t("imageModels.removedNotice"));
@@ -259,7 +292,9 @@ export function ImageTool({ onOpenSetup }: { onOpenSetup?: () => void }) {
 
   async function generateImage() {
     if (!selectedModel?.installed || !selectedModel.compatible) {
-      setError(t("imageModels.downloadFirst"));
+      setError(selectedModel?.custom
+        ? (selectedModel.resource_note || t("localModels.statusIncompatible"))
+        : t("imageModels.downloadFirst"));
       return;
     }
     const [width, height] = size.split("x").map(Number);
@@ -341,23 +376,32 @@ export function ImageTool({ onOpenSetup }: { onOpenSetup?: () => void }) {
         <div className="workshop-card image-model-section">
           <div className="workshop-card-heading">
             <div><span className="workshop-kicker">{t("imageModels.modelLabel")}</span><h3>{selectedModel?.name ?? t("imageModels.modelLoading")}</h3></div>
-            {selectedModel ? <span className={"badge " + (selectedModel.installed ? "local" : selectedModel.compatible ? "" : "warning")}>{t(selectedModel.installed ? "common.installed" : selectedModel.compatible ? "common.notInstalled" : "imageModels.notCompatible")}</span> : null}
+            {selectedModel ? <span className="image-model-badges">{selectedModel.custom ? <span className="badge local">{t("localModels.own")}</span> : null}<span className={"badge " + (selectedModel.installed ? "local" : selectedModel.compatible ? "" : "warning")}>{t(selectedModel.installed ? "common.installed" : selectedModel.custom ? (selectedModel.compatible ? "common.notInstalled" : "localModels.statusIncompatible") : selectedModel.compatible ? "common.notInstalled" : "imageModels.notCompatible")}</span></span> : null}
           </div>
           <Select
             value={selectedModelId}
             onChange={(value) => { setSelectedModelId(value); setNotice(null); }}
-            options={models.map((model) => ({ value: model.id, label: model.name + (model.installed ? " · ✓" : " · " + formatBytes(model.size_bytes)) }))}
+            options={models.map((model) => ({ value: model.id, label: model.name + (model.custom ? " · " + t("localModels.own") : "") + (model.installed ? " · ✓" : " · " + formatBytes(model.size_bytes)) }))}
             placeholder={t("imageModels.modelLoading")}
             disabled={models.length === 0 || downloadingModelId !== null}
           />
           {selectedModel ? (
             <>
               <p className="workshop-muted">{selectedModel.description}</p>
-              <div className="image-model-meta">
-                <span>{formatBytes(selectedModel.size_bytes)}</span>
-                <span>{t("imageModels.requirements", { ram: (selectedModel.min_ram_bytes / 1073741824).toFixed(1), vram: (selectedModel.recommended_vram_bytes / 1073741824).toFixed(1) })}</span>
-                <span>{t("imageModels.license", { license: selectedModel.license })}</span>
-              </div>
+              {selectedModel.custom ? (
+                <div className="image-model-meta">
+                  <span>{formatBytes(selectedModel.size_bytes)}</span>
+                  <span>{t("localModels.own")}</span>
+                  <span>{t("localModels.ownLicense")}</span>
+                </div>
+              ) : (
+                <div className="image-model-meta">
+                  <span>{formatBytes(selectedModel.size_bytes)}</span>
+                  <span>{t("imageModels.requirements", { ram: (selectedModel.min_ram_bytes / 1073741824).toFixed(1), vram: (selectedModel.recommended_vram_bytes / 1073741824).toFixed(1) })}</span>
+                  <span>{t("imageModels.license", { license: selectedModel.license })}</span>
+                </div>
+              )}
+              {selectedModel.custom ? <p className="local-model-path"><code title={selectedModel.path}>{selectedModel.path}</code></p> : null}
               {selectedModel.resource_note ? <p className="workshop-hint">{selectedModel.resource_note}</p> : null}
               {downloadingModelId === selectedModel.id ? (
                 <div className="image-model-download" role="status">
@@ -367,11 +411,12 @@ export function ImageTool({ onOpenSetup }: { onOpenSetup?: () => void }) {
                 </div>
               ) : null}
               <div className="form-actions">
-                {!selectedModel.installed && downloadingModelId !== selectedModel.id ? <button type="button" className="primary" onClick={() => void downloadModel()} disabled={busy !== null || downloadingModelId !== null || !selectedModel.compatible}>{t("imageModels.download")}</button> : null}
-                {selectedModel.installed && downloadingModelId !== selectedModel.id ? <button type="button" className="secondary" onClick={() => void removeModel()} disabled={busy !== null || downloadingModelId !== null}>{t("imageModels.remove")}</button> : null}
+                {!selectedModel.installed && !selectedModel.custom && downloadingModelId !== selectedModel.id ? <button type="button" className="primary" onClick={() => void downloadModel()} disabled={busy !== null || downloadingModelId !== null || !selectedModel.compatible}>{t("imageModels.download")}</button> : null}
+                {selectedModel.installed && !selectedModel.custom && downloadingModelId !== selectedModel.id ? <button type="button" className="secondary" onClick={() => void removeModel()} disabled={busy !== null || downloadingModelId !== null}>{t("imageModels.remove")}</button> : null}
               </div>
             </>
           ) : <p className="workshop-muted">{t("imageModels.modelLoading")}</p>}
+          <LocalModelsPanel kind="image" controller={localModels} compact />
         </div>
 
         <div className="image-engine-card">

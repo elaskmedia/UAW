@@ -177,6 +177,42 @@ const mockSource = `
     input_formats: ["stl", "obj", "glb", "fcstd"],
     blender_targets: ["stl", "obj", "glb"],
   };
+  const localModelLocation = (kind) => ({
+    kind,
+    directories: [{ label: "Папка UAW", path: "D:/UAW/models/" + kind }],
+    accepted: [kind === "text" ? ".gguf" : ".safetensors"],
+    hint: "Положите сюда уже скачанный файл модели и нажмите «Обновить».",
+    engine_installed: true,
+  });
+  const localModelRecord = (kind, name, extra = {}) => ({
+    id: "custom-" + kind + "-demo",
+    kind,
+    name,
+    custom: true,
+    status: "ready",
+    compatible: true,
+    hidden: false,
+    reason: null,
+    file_name: name + "." + (kind === "text" ? "gguf" : "safetensors"),
+    relative_path: "models/" + kind + "/" + name,
+    path: "D:/UAW/models/" + kind + "/" + name + "." + (kind === "text" ? "gguf" : "safetensors"),
+    size_bytes: 2147483648,
+    modified_at_unix_ms: now - 5000,
+    sha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+    discovered_at_unix_ms: now - 4000,
+    verified_at_unix_ms: now - 3000,
+    files: [],
+    ollama_model: null,
+    ...extra,
+  });
+  const localModels = {
+    image: [localModelRecord("image", "my-style")],
+    video: [localModelRecord("video", "Wan2.2 TI2V-5B — свои файлы", { id: "custom-video-wan22-ti2v-5b-fp16" })],
+    music: [localModelRecord("music", "ACE-Step 1.5 turbo — свои веса")],
+    cad: [localModelRecord("cad", "bracket.stl")],
+    text: [localModelRecord("text", "my-qwen")],
+  };
+  const localView = (kind) => ({ kind, location: localModelLocation(kind), models: localModels[kind] ?? [], scanned_at_unix_ms: now });
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback() { return 1; },
@@ -189,7 +225,7 @@ const mockSource = `
         case "p1_generation_settings": return { temperature: 0.7, max_tokens: 2048 };
         case "p1_messages": return messages;
         case "p1_generate_text": return { text: "[Verse]\\nСнег ложится на окно,\\nВ доме тихо и тепло.\\n[Chorus]\\nПусть огни горят всю ночь,\\nИ зима уходит прочь.", provider_id: 1, provider_name: "Ollama Local", model: "qwen2.5:7b" };
-        case "p1_ollama_model_catalog": return { recommended_id: "qwen2.5:7b", ollama_running: true, installed_models: ["qwen2.5:7b"], entries: [] };
+        case "p1_ollama_model_catalog": return { recommended_id: "qwen2.5:7b", ollama_running: true, installed_models: ["qwen2.5:7b"], entries: [{ id: "qwen2.5:7b", display_name: "Qwen2.5 7B", parameters: "7B", size_bytes: 4683074048, min_ram_bytes: 8589934592, recommended_vram_bytes: 5368709120, source_url: "https://ollama.com/library/qwen2.5", recommended: true, installed: true, custom: false, path: null, sha256: null }] };
         case "p2_list_tools": return [{ name: "project.list", description: "Список файлов проекта", permission: "allow" }];
         case "p2_permission_mode": return "confirm";
         case "p2_list_tasks": return tasks;
@@ -220,6 +256,28 @@ const mockSource = `
         case "p8_video_inputs": return [];
         case "p9_cad_overview": return cad;
         case "p9_cad_inputs": return [];
+        case "local_models_scan":
+        case "local_models_list": return localView(args?.kind);
+        case "local_models_open": return localModelLocation(args?.kind);
+        case "local_models_set_hidden": {
+          let found = "image";
+          for (const [kind, list] of Object.entries(localModels)) for (const item of list) if (item.id === args?.id) { item.hidden = Boolean(args?.hidden); found = kind; }
+          return localModels[found] ?? [];
+        }
+        case "local_models_forget": {
+          let result = [];
+          for (const [kind, list] of Object.entries(localModels)) {
+            const before = list.length;
+            localModels[kind] = list.filter((item) => item.id !== args?.id);
+            if (localModels[kind].length !== before) result = localModels[kind];
+          }
+          return result;
+        }
+        case "local_models_import_ollama": {
+          const record = localModels.text.find((item) => item.id === args?.id);
+          if (record) record.ollama_model = "uaw/my-qwen-demo:latest";
+          return record ?? null;
+        }
         case "storage_location_view": return storageLocation;
         case "storage_location_set": {
           const root = args?.path ?? storageLocation.program_dir;
@@ -425,9 +483,11 @@ try {
   await reload();
   await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.includes('Музыка и аудио'))?.click()");
   await waitFor("Boolean(document.querySelector('.music-studio'))");
+  await waitFor("Boolean(document.querySelector('.music-studio .local-model-card'))");
   const musicLayout = await inspectLayout();
   check(musicLayout.documentWidth <= 1366 && musicLayout.overflow.length === 0 && musicLayout.clipped.length === 0, "P7 music screen overflows: " + JSON.stringify(musicLayout));
   check(await evaluate("document.querySelectorAll('.music-job').length === 1 && document.querySelector('.music-studio')?.textContent?.includes('ACE-Step 1.5') && document.querySelector('.music-studio')?.textContent?.includes('Только локально')"), "P7 music screen did not render engine and job status.");
+  check(await evaluate("document.querySelector('.music-studio .local-models-panel')?.textContent?.includes('Свои веса ACE-Step') && document.querySelector('.music-studio .local-models-panel')?.textContent?.includes('ACE-Step 1.5 turbo — свои веса') && document.querySelector('.music-studio .local-models-panel')?.textContent?.includes('Расположение моделей')"), "P7 music screen did not render the own weights panel.");
   await capture("ui-g-p7-music");
 
   await viewport(1366, 768);
@@ -435,9 +495,11 @@ try {
   await reload();
   await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.trim() === 'Видео')?.click()");
   await waitFor("Boolean(document.querySelector('.video-studio .music-job'))");
+  await waitFor("Boolean(document.querySelector('.video-studio .local-model-card'))");
   const videoLayout = await inspectLayout();
   check(videoLayout.documentWidth <= 1366 && videoLayout.overflow.length === 0 && videoLayout.clipped.length === 0, "P8 video screen overflows: " + JSON.stringify(videoLayout));
   check(await evaluate("document.querySelectorAll('.video-studio .music-job').length === 1 && document.querySelector('.video-studio')?.textContent?.includes('Wan2.2 TI2V-5B') && document.querySelector('.video-studio')?.textContent?.includes('Только локально') && document.querySelector('.video-studio')?.textContent?.includes('export.mp4')"), "P8 video screen did not render model, engine and verified export.");
+  check(await evaluate("document.querySelector('.video-studio .local-models-panel')?.textContent?.includes('Wan2.2 TI2V-5B — свои файлы') && document.querySelector('.video-studio .local-models-panel')?.textContent?.includes('своя') && document.querySelector('.video-studio .local-models-panel')?.textContent?.includes('Расположение моделей')"), "P8 video screen did not render the own Wan2.2 files panel.");
   await capture("ui-g-p8-video");
 
   await viewport(1366, 768);
@@ -445,10 +507,23 @@ try {
   await reload();
   await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.trim() === '3D и CAD')?.click()");
   await waitFor("Boolean(document.querySelector('.cad-studio .music-jobs .music-job'))");
+  await waitFor("Boolean(document.querySelector('.cad-studio .local-model-card'))");
   const cadLayout = await inspectLayout();
   check(cadLayout.documentWidth <= 1366 && cadLayout.overflow.length === 0 && cadLayout.clipped.length === 0, "P9 CAD screen overflows: " + JSON.stringify(cadLayout));
   check(await evaluate("document.querySelectorAll('.cad-studio .music-jobs .music-job').length === 3 && document.querySelectorAll('.cad-studio .settings-grid input[type=number]').length === 6 && document.querySelector('.cad-studio')?.textContent?.includes('CadQuery 2.8.0') && document.querySelector('.cad-studio')?.textContent?.includes('mounting_plate.step') && document.querySelector('.cad-studio')?.textContent?.includes('Водонепроницаемая сетка')"), "P9 CAD screen did not render engines, template fields, outputs and validation.");
+  check(await evaluate("document.querySelector('.cad-studio .local-models-panel')?.textContent?.includes('bracket.stl') && document.querySelector('.cad-studio .local-models-panel')?.textContent?.includes('Расположение моделей')"), "P9 CAD screen did not render the own source models panel.");
   await capture("ui-g-p9-cad");
+
+  await viewport(1366, 768);
+  await setStorage({ "uaw-locale": "ru", "uaw-theme": "dark", "uaw-advanced": "1" });
+  await reload();
+  await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.includes('Подключение и модели'))?.click()");
+  await waitFor("Boolean(document.querySelector('.local-models-panel .local-model-card'))");
+  check(await evaluate("document.querySelector('.local-models-panel')?.textContent?.includes('Свои текстовые модели GGUF') && document.querySelector('.local-models-panel')?.textContent?.includes('my-qwen') && document.querySelector('.local-models-panel')?.textContent?.includes('Подключить в Ollama')"), "Text models screen did not render the own GGUF panel and import action.");
+  await evaluate("Array.from(document.querySelectorAll('.local-model-card button')).find((button) => button.textContent?.includes('Подключить в Ollama'))?.click()");
+  await waitFor("document.querySelector('.local-models-panel')?.textContent?.includes('подключена в Ollama')", 5000);
+  check(await evaluate("document.querySelector('.local-model-card')?.textContent?.includes('подключена в Ollama')"), "Own GGUF did not show the connected state after Ollama import.");
+  await capture("ui-g-local-text-models");
 
     const today = new Date();
     const expectedWinter = today.getMonth() === 11 || today.getMonth() === 0 || (today.getMonth() === 1 && today.getDate() === 1);
@@ -459,8 +534,10 @@ try {
     await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.trim() === 'Мастерская')?.click()");
     await waitFor("Boolean(document.querySelector('.workshop .image-workshop-tool'))");
     await waitFor("Boolean(document.querySelector('.image-preview'))", 5000);
+    await waitFor("Boolean(document.querySelector('.image-workshop-tool .local-model-card'))");
     check(await evaluate("document.querySelectorAll('.workshop-tabs [role=tab]').length === 4 && Boolean(document.querySelector('#image-workshop-prompt')) && document.querySelectorAll('.workshop-settings-grid label').length === 4 && Boolean(document.querySelector('.image-workshop-tool .workshop-generate-button'))"), "Workshop image screen is missing tool tabs, prompt, settings or generate button.");
     check(await evaluate("document.querySelectorAll('.workshop-right-tabs [role=tab]').length === 2 && Boolean(document.querySelector('.image-preview')) && document.querySelector('.image-workshop-result')?.textContent?.includes('Зимний домик у озера')"), "Workshop image result does not show preview, metadata and result/history tabs.");
+    check(await evaluate("document.querySelector('.image-workshop-tool .local-models-panel')?.textContent?.includes('Свои модели изображений') && document.querySelector('.image-workshop-tool .local-models-panel')?.textContent?.includes('my-style') && document.querySelector('.image-workshop-tool .local-models-panel')?.textContent?.includes('Расположение моделей')"), "Workshop image screen did not render the own image models panel.");
     const seasonState = await evaluate("({ season: document.documentElement.dataset.season, garland: Boolean(document.querySelector('.winter-garland')), bulbs: document.querySelectorAll('.winter-garland span').length, snow: Boolean(document.querySelector('.workshop-snow')) })");
     check(seasonState.season === (expectedWinter ? "winter" : "none") && seasonState.garland === expectedWinter && seasonState.bulbs === (expectedWinter ? 18 : 0) && seasonState.snow === expectedWinter, "Winter theme state does not match the system date: " + JSON.stringify(seasonState));
     const workshopLayout = await inspectWorkshop();
@@ -531,11 +608,14 @@ try {
   await reload();
   check(errors.length === 0, "Browser console/runtime errors: " + JSON.stringify(errors));
 } finally {
+  try {
+    await cdp?.send("Browser.close");
+  } catch {}
   cdp?.close();
   browser.kill();
   await new Promise((resolveClose) => server.close(resolveClose));
-  await delay(250);
-  await rm(profileDir, { recursive: true, force: true });
+  await delay(500);
+  await rm(profileDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }).catch(() => {});
 }
 
 if (failures.length) {

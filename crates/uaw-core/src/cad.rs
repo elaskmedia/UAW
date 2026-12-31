@@ -1362,6 +1362,7 @@ impl CadService {
         let bytes = fs::metadata(&path)
             .map_err(|error| format!("Импортированная модель недоступна: {error}"))?
             .len();
+        crate::local_models::validate_cad_file(&path, &kind)?;
         let sha256 = sha256_file(&path)?;
         Ok((source.to_owned(), name.to_owned(), kind, bytes, sha256))
     }
@@ -1943,7 +1944,7 @@ fn read_prefix(path: &Path, length: usize) -> std::io::Result<Vec<u8>> {
     Ok(buffer)
 }
 
-fn looks_like_model(bytes: &[u8], kind: &str) -> bool {
+pub(crate) fn looks_like_model(bytes: &[u8], kind: &str) -> bool {
     match kind {
         "fcstd" => bytes.starts_with(b"PK\x03\x04"),
         "glb" => bytes.starts_with(b"glTF"),

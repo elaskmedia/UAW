@@ -167,7 +167,8 @@ fn run() -> Result<(), String> {
         steps: 12,
         cfg_scale: 5.0,
         seed: 42,
-        source_image: None,
+            source_image: None,
+            model_id: None,
     };
     let job = service.enqueue_job(first.clone())?;
     println!("ENQUEUED #{}", job.id);

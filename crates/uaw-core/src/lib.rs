@@ -14,6 +14,7 @@ pub mod hardware;
 pub mod hardware_profile;
 pub mod image_models;
 pub mod installer;
+pub mod local_models;
 pub mod logging;
 pub mod maintenance;
 pub mod mcp;

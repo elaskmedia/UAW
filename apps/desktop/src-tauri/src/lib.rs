@@ -34,11 +34,18 @@ use uaw_core::hardware_profile::{
     HardwareSetupView,
 };
 use uaw_core::image_models::{
-    catalog_view_for_storage, download_model as download_image_model, prepare_generation,
-    remove_model as remove_image_model, ImageGenerationRequest, ImageModelCatalogView,
-    ImageModelDownloadResult,
+    catalog_view_for_storage, download_model as download_image_model,
+    prepare_generation_with_provenance, remove_model as remove_image_model, ImageGenerationRequest,
+    ImageModelCatalogView, ImageModelDownloadResult,
 };
 use uaw_core::installer::install_ollama;
+use uaw_core::local_models::{
+    forget_model as local_model_forget, import_ollama_model, list_models as list_local_models,
+    location as local_model_location, ollama_catalog_entries,
+    open_directory as open_local_models_folder, scan_models as scan_local_models,
+    set_hidden as set_local_model_hidden, LocalModelKind, LocalModelKindView, LocalModelView,
+    ModelLocationView,
+};
 use uaw_core::mcp::{McpCallInput, McpServerView, McpService, SaveMcpServerInput};
 use uaw_core::media::{FfmpegService, FrameExtractInput, MediaCapability, MediaConvertInput};
 use uaw_core::music::{
@@ -581,8 +588,11 @@ async fn p1_ollama_install(
 }
 
 #[tauri::command]
-async fn p1_ollama_model_catalog() -> Result<OllamaModelCatalogView, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+async fn p1_ollama_model_catalog(
+    state: State<'_, DesktopState>,
+) -> Result<OllamaModelCatalogView, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
         let ollama_running = is_listening();
         let installed_models = if ollama_running {
             list_installed_models().unwrap_or_default()
@@ -590,7 +600,15 @@ async fn p1_ollama_model_catalog() -> Result<OllamaModelCatalogView, String> {
             Vec::new()
         };
         let hardware = detect_hardware();
-        catalog_view(Some(&hardware), ollama_running, &installed_models)
+        let mut view = catalog_view(Some(&hardware), ollama_running, &installed_models);
+        for mut entry in ollama_catalog_entries(&storage_root) {
+            entry.installed =
+                ollama_running && installed_models.iter().any(|name| name == &entry.id);
+            if !view.entries.iter().any(|existing| existing.id == entry.id) {
+                view.entries.push(entry);
+            }
+        }
+        view
     })
     .await
     .map_err(|error| error.to_string())
@@ -1353,8 +1371,8 @@ async fn p5_image_generate(
     let hardware = tauri::async_runtime::spawn_blocking(detect_hardware)
         .await
         .map_err(|error| format!("hardware worker failed: {error}"))?;
-    let (label, workflow) = tauri::async_runtime::spawn_blocking(move || {
-        prepare_generation(&storage_root, Some(&hardware), &request)
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        prepare_generation_with_provenance(&storage_root, Some(&hardware), &request)
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -1363,7 +1381,12 @@ async fn p5_image_generate(
         let supervisor = Arc::clone(&state.engines);
         let _ = tauri::async_runtime::spawn_blocking(move || supervisor.start_comfyui()).await;
     }
-    state.comfy.enqueue_job(Some(&label), workflow)
+    state.comfy.enqueue_image_job(
+        Some(&prepared.label),
+        prepared.workflow,
+        prepared.parameters,
+        prepared.provenance,
+    )
 }
 
 #[tauri::command]
@@ -1988,6 +2011,88 @@ async fn p8_video_export(state: State<'_, DesktopState>, id: i64) -> Result<Comf
         .map_err(|error| format!("video export worker failed: {error}"))?
 }
 
+#[tauri::command]
+fn local_models_location(
+    state: State<'_, DesktopState>,
+    kind: LocalModelKind,
+) -> Result<ModelLocationView, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    Ok(local_model_location(&storage_root, kind))
+}
+
+#[tauri::command]
+async fn local_models_list(
+    state: State<'_, DesktopState>,
+    kind: LocalModelKind,
+) -> Result<LocalModelKindView, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || list_local_models(&storage_root, kind))
+        .await
+        .map_err(|error| format!("local models list worker failed: {error}"))
+}
+
+#[tauri::command]
+async fn local_models_scan(
+    state: State<'_, DesktopState>,
+    kind: LocalModelKind,
+) -> Result<LocalModelKindView, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || scan_local_models(&storage_root, kind))
+        .await
+        .map_err(|error| format!("local models scan worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn local_models_open(
+    state: State<'_, DesktopState>,
+    kind: LocalModelKind,
+) -> Result<ModelLocationView, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let view = uaw_core::local_models::ensure_location(&storage_root, kind)?;
+        for directory in &view.directories {
+            open_local_models_folder(Path::new(&directory.path))?;
+        }
+        Ok(view)
+    })
+    .await
+    .map_err(|error| format!("local models open worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn local_models_set_hidden(
+    state: State<'_, DesktopState>,
+    id: String,
+    hidden: bool,
+) -> Result<Vec<LocalModelView>, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || set_local_model_hidden(&storage_root, &id, hidden))
+        .await
+        .map_err(|error| format!("local models hide worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn local_models_forget(
+    state: State<'_, DesktopState>,
+    id: String,
+) -> Result<Vec<LocalModelView>, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || local_model_forget(&storage_root, &id))
+        .await
+        .map_err(|error| format!("local models forget worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn local_models_import_ollama(
+    state: State<'_, DesktopState>,
+    id: String,
+) -> Result<LocalModelView, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || import_ollama_model(&storage_root, &id))
+        .await
+        .map_err(|error| format!("local model import worker failed: {error}"))?
+}
+
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -2077,6 +2182,7 @@ pub fn run() {
             let cad_worker = Arc::clone(&cad);
             let recovery_agent = Arc::clone(&agent);
             let catalog_root = application.storage_root().to_path_buf();
+            let local_models_root = application.storage_root().to_path_buf();
             let catalog_source = application.catalog_source_url();
             let catalog_check_lock = Arc::new(Mutex::new(()));
             let background_catalog_lock = Arc::clone(&catalog_check_lock);
@@ -2108,6 +2214,12 @@ pub fn run() {
                 cad,
             });
             recovery_agent.recover_in_background();
+            std::thread::Builder::new()
+                .name("uaw-local-models".to_owned())
+                .spawn(move || uaw_core::local_models::scan_all(&local_models_root))
+                .map_err(|error| {
+                    std::io::Error::other(format!("cannot start local models scan: {error}"))
+                })?;
             std::thread::Builder::new()
                 .name("uaw-comfy-queue".to_owned())
                 .spawn(move || loop {
@@ -2322,6 +2434,13 @@ pub fn run() {
             p8_video_cancel,
             p8_video_retry,
             p8_video_export,
+            local_models_location,
+            local_models_list,
+            local_models_scan,
+            local_models_open,
+            local_models_set_hidden,
+            local_models_forget,
+            local_models_import_ollama,
         ]);
     let app = builder
         .build(tauri::generate_context!())

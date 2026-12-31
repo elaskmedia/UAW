@@ -20,6 +20,7 @@ import { PcControl } from "./PcControl";
 import { MusicStudio } from "./MusicStudio";
 import { VideoStudio } from "./VideoStudio";
 import { CadStudio } from "./CadStudio";
+import { LocalModelsPanel, useLocalModels } from "./LocalModels";
 import { Workshop } from "./Workshop";
 import { playNotificationSound, type NotificationTone } from "./notifications";
 import { useDialogFocus } from "./useDialogFocus";
@@ -490,6 +491,7 @@ function App() {
   const [wizardNote, setWizardNote] = useState<string | null>(null);
   const [ollamaMissing, setOllamaMissing] = useState(false);
   const [modelCatalog, setModelCatalog] = useState<OllamaModelCatalog | null>(null);
+  const appLocalImageModels = useLocalModels("image");
   const [selectedLocalModel, setSelectedLocalModel] = useState<string | null>(null);
   const [modelPullProgress, setModelPullProgress] = useState<Record<string, OllamaModelPullProgress>>({});
   const [modelBusy, setModelBusy] = useState<string | null>(null);
@@ -2067,7 +2069,10 @@ function App() {
   }
 
   async function generateImage() {
-    const selected = imageModelCatalog?.models.find((model) => model.installed && model.compatible) ?? imageModelCatalog?.models.find((model) => model.installed);
+    const ownImage = appLocalImageModels.view?.models.find((model) => !model.hidden && model.status === "ready");
+    const selected = imageModelCatalog?.models.find((model) => model.installed && model.compatible)
+      ?? imageModelCatalog?.models.find((model) => model.installed)
+      ?? (ownImage ? { id: ownImage.id } : undefined);
     if (!selected) { setError(t("imageModels.downloadFirst")); return; }
     const [width, height] = imageSize.split("x").map(Number);
     setBusyAction("image-generate"); setError(null); setNotice(null);
@@ -2640,6 +2645,7 @@ function App() {
                   onPull={(entry) => void pullOllamaModel(entry)}
                   onCancel={(model) => void cancelModelPull(model)}
                   onUse={(model) => void useOllamaModel(model)}
+                  onModelsChanged={() => void refreshModelCatalog().catch(() => undefined)}
                 />
                 <p className="wizard-hint">{t("welcome.localHintBefore")}<a href="https://ollama.com/download" target="_blank" rel="noreferrer">ollama.com</a>{t("welcome.localHintAfter")}</p>
               </article>
@@ -2756,6 +2762,7 @@ function App() {
               onPull={(entry) => void pullOllamaModel(entry)}
               onCancel={(model) => void cancelModelPull(model)}
               onUse={(model) => void useOllamaModel(model)}
+              onModelsChanged={() => void refreshModelCatalog().catch(() => undefined)}
             />
             <div className="provider-grid">
               {providers.map((item) => (
@@ -3257,7 +3264,8 @@ function App() {
                   );
                 })}
               </div>
-              {imageModelCatalog?.models.some((model) => model.installed && model.compatible) ? (
+              <LocalModelsPanel kind="image" controller={appLocalImageModels} compact />
+              {imageModelCatalog?.models.some((model) => model.installed && model.compatible) || appLocalImageModels.view?.models.some((model) => !model.hidden && model.status === "ready") ? (
                 <div className="image-compose">
                   <div className="section-heading"><div><h3>{t("imageModels.composeTitle")}</h3><p>{t("imageModels.composeText")}</p></div></div>
                   <label>{t("imageModels.prompt")}<textarea rows={3} maxLength={4000} value={imagePrompt} onChange={(event) => setImagePrompt(event.target.value)} placeholder={t("imageModels.promptPlaceholder")} /></label>

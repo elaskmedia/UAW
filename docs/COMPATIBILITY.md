@@ -1,8 +1,8 @@
 # Матрица совместимости UAW
 
-**Дата фиксации:** 30 декабря 2026 года<br>
+**Дата фиксации:** 31 декабря 2026 года<br>
 **Проверенная версия приложения:** 0.1.0, Windows 11 x64, установщик NSIS для текущего пользователя<br>
-**Связанные решения:** [ADR-026](adr/ADR-026-user-data-backup-and-restore.md), [ADR-027](adr/ADR-027-portable-encrypted-backups.md), [ADR-028](adr/ADR-028-resumable-component-installations.md), [ADR-029](adr/ADR-029-offline-component-packages.md), [ADR-032](adr/ADR-032-signed-catalog-and-update-checks.md), [ADR-033](adr/ADR-033-setup-center-images-and-offline-distribution.md), [ADR-038](adr/ADR-038-portable-data-location-and-settings.md), [ADR-039](adr/ADR-039-application-updates-and-distribution.md)
+**Связанные решения:** [ADR-026](adr/ADR-026-user-data-backup-and-restore.md), [ADR-027](adr/ADR-027-portable-encrypted-backups.md), [ADR-028](adr/ADR-028-resumable-component-installations.md), [ADR-029](adr/ADR-029-offline-component-packages.md), [ADR-032](adr/ADR-032-signed-catalog-and-update-checks.md), [ADR-033](adr/ADR-033-setup-center-images-and-offline-distribution.md), [ADR-038](adr/ADR-038-portable-data-location-and-settings.md), [ADR-039](adr/ADR-039-application-updates-and-distribution.md), [ADR-040](adr/ADR-040-local-user-models.md)
 
 ## 1. Платформа и установщик
 
@@ -26,6 +26,7 @@
 | Подписанный офлайн-комплект | `schema_version = 1`, `kind = "uaw-offline-distribution"` | ECDSA P-256; профили `base`, `full`, `custom`. Неизвестные поля, опасные пути и ссылки отклоняются. |
 | Пользовательский пакет `.uawpack` | Формат 2 (`uaw-offline-package`); устаревший формат 1 (`uaw-custom-offline-package`) | Формат 1 читается для обратной совместимости. Пакет не подписан; размеры и SHA-256 проверяются до активации, распакованный объём ограничен 32 ГиБ. |
 | Корень данных | Схема выбора ADR-038 | Приоритет: `UAW_DATA_ROOT` → ручной `storage_root` → папка программы с данными → прежняя `%LOCALAPPDATA%\UAW` с данными → папка программы. |
+| Реестр своих уже скачанных моделей | `metadata/local-models.json`, `schema_version = 1` | Хранит абсолютный и относительный путь, размер, время изменения, SHA-256, даты проверки, статус, состав файлов и тег Ollama. Повреждённый файл или неизвестная схема заменяются пустым состоянием, файлы моделей не изменяются. В резервные копии ADR-026/ADR-027 реестр не входит. |
 
 ## 3. Профили офлайн-комплекта
 
@@ -62,6 +63,7 @@
 - Автоматической фоновой проверки и установки обновлений приложения нет: проверка и установка запускаются вручную из «Настроек».
 - Приложение не поддерживает автоматический переход схемы БД назад. Для возврата к прежнему выпуску используйте прежний установщик и совместимую резервную копию.
 - AppContainer и сетевая изоляция процессов в P10 не входят.
+- Свои уже скачанные модели проверяются по структуре файла и закреплённому профилю движка: один `.safetensors` для изображений, три файла Wan2.2 TI2V-5B, профиль ACE-Step 1.5 turbo, STL/OBJ/GLB/FCStd до 100 МиБ и GGUF для Ollama. Проверка не гарантирует архитектурную совместимость произвольного веса. Живая генерация с настоящим пользовательским весом перенесена в этап 4.
 - Для публикации релиза в GitHub Actions должны быть заданы `TAURI_SIGNING_PRIVATE_KEY` и `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
 
 Матрица обновляется при каждом выпуске, меняющем платформу, формат манифеста, схему базы, формат резервной копии или ключи подписи.

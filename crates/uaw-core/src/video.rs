@@ -140,6 +140,9 @@ pub struct VideoCreateInput {
     pub seed: u64,
     #[serde(default)]
     pub source_image: Option<String>,
+    /// `None` — закреплённый профиль каталога; `custom-video-…` — свои файлы.
+    #[serde(default)]
+    pub model_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -244,7 +247,7 @@ fn marker_path(storage_root: &Path, file: &VideoModelFileSpec) -> PathBuf {
     file_path(storage_root, file).with_extension("safetensors.uaw.json")
 }
 
-fn file_integrity(
+pub(crate) fn file_integrity(
     storage_root: &Path,
     model: &VideoModelSpec,
     file: &VideoModelFileSpec,
@@ -754,6 +757,12 @@ fn normalize_request(input: VideoCreateInput) -> Result<VideoCreateInput, String
         cfg_scale: input.cfg_scale,
         seed: input.seed,
         source_image,
+        model_id: input
+            .model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned),
     })
 }
 
@@ -1024,9 +1033,25 @@ impl VideoService {
     pub fn enqueue_job(&self, input: VideoCreateInput) -> Result<ComfyJobView, String> {
         let request = normalize_request(input)?;
         let model = find_model(VIDEO_MODEL_ID)?;
-        if model_integrity(self.storage.canonical(), model) != "ok" {
-            return Err(format!("Сначала загрузите и проверьте модель «{}». Без неё ComfyUI не сможет запустить видео.", model.name));
-        }
+        let requested_model = request.model_id.as_deref().unwrap_or(VIDEO_MODEL_ID);
+        let custom = match requested_model {
+            VIDEO_MODEL_ID => {
+                if model_integrity(self.storage.canonical(), model) != "ok" {
+                    return Err(format!("Сначала загрузите и проверьте модель «{}». Без неё ComfyUI не сможет запустить видео.", model.name));
+                }
+                None
+            }
+            crate::local_models::VIDEO_CUSTOM_ID => Some(crate::local_models::ready_video_model(
+                self.storage.canonical(),
+                requested_model,
+            )?),
+            _ => {
+                return Err(
+                    "Выбранная видеомодель не поддерживается текущим профилем Wan2.2 TI2V-5B."
+                        .to_owned(),
+                )
+            }
+        };
         if self.check_resources {
             let hardware = crate::hardware::detect_hardware();
             let (compatible, _, note) = resource_assessment(model, Some(&hardware));
@@ -1048,13 +1073,56 @@ impl VideoService {
             build_workflow(model, &request, staged.as_ref().map(|item| item.0.as_str()))?;
         let workflow_json = serde_json::to_vec(&workflow).map_err(|error| error.to_string())?;
         let workflow_sha256 = sha256_bytes(&workflow_json);
-        let models: Vec<Value> = model.files.iter().map(|file| json!({
-            "role": file.role, "directory": file.directory, "file_name": file.file_name,
-            "sha256": file.sha256, "size_bytes": file.size_bytes, "source": file.url, "license": model.license
-        })).collect();
+        let (model_id, model_name, models): (String, String, Vec<Value>) = match &custom {
+            Some(record) => (
+                record.id.clone(),
+                record.name.clone(),
+                record
+                    .files
+                    .iter()
+                    .map(|file| {
+                        json!({
+                            "role": file.role,
+                            "file_name": file.file_name,
+                            "relative_path": file.relative_path,
+                            "path": file.path,
+                            "sha256": file.sha256,
+                            "size_bytes": file.size_bytes,
+                            "source": "local_file",
+                            "license": "user-provided",
+                            "custom": true
+                        })
+                    })
+                    .collect(),
+            ),
+            None => (
+                model.id.to_owned(),
+                model.name.to_owned(),
+                model
+                    .files
+                    .iter()
+                    .map(|file| {
+                        json!({
+                            "role": file.role, "directory": file.directory, "file_name": file.file_name,
+                            "sha256": file.sha256, "size_bytes": file.size_bytes, "source": file.url, "license": model.license
+                        })
+                    })
+                    .collect(),
+            ),
+        };
+        let custom_model = custom.as_ref().map(|record| {
+            json!({
+                "custom": true,
+                "id": record.id,
+                "name": record.name,
+                "sha256": record.sha256,
+                "verified_at_unix_ms": record.verified_at_unix_ms
+            })
+        });
         let provenance = json!({
-            "model_id": model.id,
-            "model_name": model.name,
+            "model_id": model_id,
+            "model_name": model_name,
+            "custom_model": custom_model,
             "engine": {"name": "ComfyUI", "version": "0.49.0"},
             "workflow_name": VIDEO_WORKFLOW_NAME,
             "workflow_sha256": workflow_sha256,
@@ -1067,7 +1135,7 @@ impl VideoService {
         });
         let label = format!(
             "{} · {}×{} · {} кадр. · {} шаг.",
-            model.name, request.width, request.height, request.frames, request.steps
+            model_name, request.width, request.height, request.frames, request.steps
         );
         let parameters = serde_json::to_value(&request).map_err(|error| error.to_string())?;
         self.comfy
@@ -1082,7 +1150,19 @@ impl VideoService {
     pub fn retry_job(&self, id: i64) -> Result<ComfyJobView, String> {
         let job = self.get_job(id)?;
         let model = find_model(VIDEO_MODEL_ID)?;
-        if model_integrity(self.storage.canonical(), model) != "ok" {
+        let model_id = job
+            .provenance
+            .as_ref()
+            .and_then(|value| value.get("model_id"))
+            .and_then(Value::as_str)
+            .unwrap_or(VIDEO_MODEL_ID);
+        if model_id == crate::local_models::VIDEO_CUSTOM_ID {
+            crate::local_models::ready_video_model(self.storage.canonical(), model_id).map_err(
+                |error| {
+                    format!("{error} Верните файлы на место и нажмите «Обновить» перед повтором.")
+                },
+            )?;
+        } else if model_integrity(self.storage.canonical(), model) != "ok" {
             return Err(format!(
                 "Модель «{}» удалена или не прошла проверку. Загрузите её перед повтором.",
                 model.name
@@ -1170,6 +1250,7 @@ mod tests {
             cfg_scale: 5.0,
             seed: 42,
             source_image: None,
+            model_id: None,
         }
     }
 

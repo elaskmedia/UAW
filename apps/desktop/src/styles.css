@@ -1399,3 +1399,50 @@ html[data-motion="reduced"] button:active:not(:disabled), html[data-motion="redu
   .workshop-settings-grid > label:first-child { grid-column: 1 / -1; }
   .workshop-result-head, .workshop-history-title { flex-direction: column; }
 }
+
+/* Этап 1: свои уже скачанные модели */
+.local-models-panel {
+  display: grid;
+  gap: 10px;
+  margin-block-start: 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+}
+.local-models-panel.compact { padding: 10px; }
+.local-models-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.local-models-head h3 { margin: 0 0 4px; font-size: 14px; }
+.local-models-head .workshop-hint { margin: 0; }
+.local-models-actions { flex-wrap: wrap; gap: 6px; }
+.local-models-paths { display: grid; gap: 6px; }
+.local-models-path-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 12px; }
+.local-models-path-label { color: var(--muted); }
+.local-models-path-row code, .local-model-path code {
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+  word-break: break-word;
+}
+.local-models-list { display: grid; gap: 8px; }
+.local-model-card {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--panel);
+}
+.local-model-card.incompatible, .local-model-card.missing { border-color: color-mix(in srgb, #f2b84b 35%, var(--border)); }
+.local-model-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.local-model-head strong { overflow-wrap: anywhere; }
+.local-model-path { margin: 0; font-size: 12px; color: var(--muted); }
+.local-model-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
+.local-model-meta code { unicode-bidi: plaintext; }
+.local-model-card .form-actions { margin-block-start: 2px; flex-wrap: wrap; gap: 6px; }
+.local-model-files { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; font-size: 12px; }
+.local-model-files li { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.local-model-files code { overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.local-models-hidden { font-size: 12px; }
+.local-models-hidden summary { cursor: pointer; color: var(--muted); }
+.local-model-hidden-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-block: 6px; }
+.image-model-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }

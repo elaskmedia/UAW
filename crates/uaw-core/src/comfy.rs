@@ -147,6 +147,17 @@ impl ComfyService {
         self.enqueue_job_with_metadata("image", label, workflow, None, None)
     }
 
+    /// Добавляет задание изображения с параметрами и провенансом модели.
+    pub fn enqueue_image_job(
+        &self,
+        label: Option<&str>,
+        workflow: Value,
+        parameters: Value,
+        provenance: Value,
+    ) -> Result<ComfyJobView, String> {
+        self.enqueue_job_with_metadata("image", label, workflow, Some(parameters), Some(provenance))
+    }
+
     /// Добавляет видеошаблон в ту же сохраняемую очередь и хранит параметры
     /// запроса и провенанс отдельно от JSON workflow.
     pub fn enqueue_video_job(

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useI18n } from "./i18n";
+import { LocalModelsPanel, useLocalModels, type LocalModel } from "./LocalModels";
 import { Select } from "./Select";
 
 type VideoParameters = {
@@ -83,6 +84,9 @@ type VideoModel = {
   resource_state: string;
   resource_note: string;
   files: Array<{ role: string; label: string; file_name: string; sha256: string; size_bytes: number; installed: boolean; integrity: string }>;
+  custom?: boolean;
+  custom_status?: string;
+  path?: string;
 };
 
 type VideoOverview = {
@@ -159,6 +163,8 @@ export function VideoStudio({ embedded = false }: { embedded?: boolean } = {}) {
   const [notice, setNotice] = useState<string | null>(null);
   const [downloadOperation, setDownloadOperation] = useState<string | null>(null);
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
+  const [selectedModelId, setSelectedModelId] = useState("wan22-ti2v-5b-fp16");
+  const localModels = useLocalModels("video");
 
   const refresh = useCallback(async () => {
     try {
@@ -187,7 +193,47 @@ export function VideoStudio({ embedded = false }: { embedded?: boolean } = {}) {
     return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); unlisten?.(); };
   }, [refresh]);
 
-  const model = data?.overview.model.models[0];
+  const catalogModel = data?.overview.model.models[0];
+  const ownVideoModels: VideoModel[] = (localModels.view?.models ?? [])
+    .filter((item: LocalModel) => !item.hidden && item.kind === "video")
+    .map((item: LocalModel): VideoModel => ({
+      id: item.id,
+      name: item.name,
+      description: t("localModels.videoModelDescription"),
+      homepage: "",
+      license: t("localModels.ownLicense"),
+      min_ram_bytes: catalogModel?.min_ram_bytes ?? 0,
+      min_vram_bytes: catalogModel?.min_vram_bytes ?? 0,
+      recommended_width: catalogModel?.recommended_width ?? 512,
+      recommended_height: catalogModel?.recommended_height ?? 512,
+      default_frames: catalogModel?.default_frames ?? 25,
+      default_fps: catalogModel?.default_fps ?? 24,
+      size_bytes: item.size_bytes,
+      installed: item.status === "ready",
+      integrity: item.status,
+      compatible: item.status === "ready",
+      resource_state: "custom",
+      resource_note: item.reason ?? "",
+      files: item.files.map((file) => ({
+        role: file.role ?? "file",
+        label: file.label ?? file.file_name,
+        file_name: file.file_name,
+        sha256: file.sha256,
+        size_bytes: file.size_bytes,
+        installed: item.status === "ready",
+        integrity: item.status,
+      })),
+      custom: true,
+      custom_status: item.status,
+      path: item.path,
+    }));
+  const models: VideoModel[] = catalogModel ? [catalogModel, ...ownVideoModels] : ownVideoModels;
+  const model = models.find((item) => item.id === selectedModelId) ?? models.find((item) => item.installed) ?? models[0];
+  useEffect(() => {
+    if (models.length && !models.some((item) => item.id === selectedModelId)) {
+      setSelectedModelId((models.find((item) => item.installed) ?? models[0]).id);
+    }
+  }, [models, selectedModelId]);
   const engine = data?.engine;
   const isRunning = engine?.lifecycle === "running" || engine?.lifecycle === "starting";
   const kindOptions = useMemo(() => (data?.overview.supported_kinds ?? ["text_to_video", "image_to_video"]).map((value) => ({ value, label: t("video.kind." + value) })), [data?.overview.supported_kinds, t]);
@@ -209,7 +255,7 @@ export function VideoStudio({ embedded = false }: { embedded?: boolean } = {}) {
   }
 
   async function downloadModel() {
-    if (!model) return;
+    if (!model || model.custom) return;
     const operationId = "video-model-" + Date.now();
     setDownloadOperation(operationId);
     setProgress(null);
@@ -226,7 +272,7 @@ export function VideoStudio({ embedded = false }: { embedded?: boolean } = {}) {
   }
 
   async function removeModel() {
-    if (!model) return;
+    if (!model || model.custom) return;
     await run("model-remove", async () => {
       await invoke("p8_video_model_remove", { modelId: model.id });
       setNotice(t("video.modelRemoved"));
@@ -274,6 +320,7 @@ export function VideoStudio({ embedded = false }: { embedded?: boolean } = {}) {
           cfg_scale: numericCfg,
           seed: numericSeed,
           source_image: kind === "image_to_video" ? sourceImage : null,
+          model_id: model?.id ?? null,
         },
       });
       setNotice(t("video.queuedNotice", { id: job.id }));
@@ -297,6 +344,7 @@ export function VideoStudio({ embedded = false }: { embedded?: boolean } = {}) {
   const submitDisabled = busy !== null
     || !prompt.trim()
     || !model?.installed
+    || !model?.compatible
     || !Number.isFinite(Number(seed))
     || (kind === "image_to_video" && !sourceImage);
 
@@ -333,7 +381,17 @@ export function VideoStudio({ embedded = false }: { embedded?: boolean } = {}) {
         <div className="panel">
           <div className="music-heading-row">
             <div><h2>{t("video.modelTitle")}</h2><p>{model?.name ?? "Wan2.2 TI2V-5B FP16"}</p></div>
-            <span className={"badge " + (model?.installed ? "local" : model?.integrity === "untracked" ? "cloud" : "")}>{t(model ? modelIntegrityKey(model) : "video.modelNotInstalled")}</span>
+            <span className={"badge " + (model?.installed ? "local" : model?.integrity === "untracked" ? "cloud" : "")}>{t(model?.custom ? (model.custom_status === "ready" ? "video.modelInstalled" : "video.modelNotInstalled") : model ? modelIntegrityKey(model) : "video.modelNotInstalled")}</span>
+          </div>
+          <div className="model-choice-head">
+            <Select
+              value={model?.id ?? ""}
+              onChange={(value) => { setSelectedModelId(value); setNotice(null); }}
+              options={models.map((item) => ({ value: item.id, label: item.name + (item.custom ? " · " + t("localModels.own") : "") + (item.installed ? " · ✓" : "") }))}
+              placeholder={t("video.modelLoading")}
+              disabled={models.length === 0 || downloading}
+            />
+            {model?.custom ? <span className="badge local">{t("localModels.own")} · {model.custom_status === "ready" ? t("localModels.statusReady") : t("localModels.statusIncompatible")}</span> : null}
           </div>
           <p>{model?.description ?? t("video.modelLoading")}</p>
           <dl className="music-facts">
@@ -352,10 +410,11 @@ export function VideoStudio({ embedded = false }: { embedded?: boolean } = {}) {
             <button type="button" className="danger" onClick={() => void cancelDownload()}>{t("video.modelCancel")}</button>
           </div> : null}
           <div className="form-actions">
-            {!model?.installed && !downloading ? <button type="button" className="primary" onClick={() => void downloadModel()} disabled={busy !== null || model?.compatible === false}>{t(model?.integrity === "not_installed" ? "video.modelDownload" : "video.modelRepair")}</button> : null}
-            {model?.installed && !downloading ? <button type="button" className="secondary" onClick={() => void removeModel()} disabled={busy !== null}>{busy === "model-remove" ? t("video.modelRemoving") : t("video.modelRemove")}</button> : null}
+            {!model?.custom && !model?.installed && !downloading ? <button type="button" className="primary" onClick={() => void downloadModel()} disabled={busy !== null || model?.compatible === false}>{t(model?.integrity === "not_installed" ? "video.modelDownload" : "video.modelRepair")}</button> : null}
+            {!model?.custom && model?.installed && !downloading ? <button type="button" className="secondary" onClick={() => void removeModel()} disabled={busy !== null}>{busy === "model-remove" ? t("video.modelRemoving") : t("video.modelRemove")}</button> : null}
           </div>
           <p className="music-hint">{t("video.modelHint")}</p>
+          <LocalModelsPanel kind="video" controller={localModels} compact />
         </div>
       </div>
 

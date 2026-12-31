@@ -128,7 +128,7 @@ impl MusicEngine {
                 return Ok(self.with_logs(state.status.clone()));
             }
         }
-        let Some(install) = locate_acestep(self.root.canonical()) else {
+        let Some(install) = locate_acestep_home(self.root.canonical()) else {
             return Err(
                 "ACE-Step 1.5 не установлен. Установите официальный портативный пакет в engines/acestep."
                     .to_owned(),
@@ -515,7 +515,8 @@ fn contains_install(path: &Path) -> bool {
         && path.join("acestep").join("api_server.py").is_file()
 }
 
-fn locate_acestep(root: &Path) -> Option<PathBuf> {
+/// Находит установленный портативный ACE-Step 1.5 (без запуска процесса).
+pub fn locate_acestep_home(root: &Path) -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("UAW_ACESTEP_HOME") {
         let candidate = PathBuf::from(home);
         if contains_install(&candidate) {
@@ -548,7 +549,7 @@ fn locate_acestep(root: &Path) -> Option<PathBuf> {
 }
 
 fn initial_status(root: &Path) -> MusicEngineStatus {
-    let home = locate_acestep(root);
+    let home = locate_acestep_home(root);
     let installed = home.is_some();
     MusicEngineStatus {
         id: "acestep".to_owned(),

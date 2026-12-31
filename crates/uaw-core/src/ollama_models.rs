@@ -70,6 +70,13 @@ pub struct OllamaModelCatalogEntry {
     pub source_url: String,
     pub recommended: bool,
     pub installed: bool,
+    /// Своя уже скачанная модель, подключённая из папки UAW.
+    #[serde(default)]
+    pub custom: bool,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -162,6 +169,9 @@ pub fn catalog_view(
             source_url: "https://ollama.com/library/qwen2.5".to_owned(),
             recommended: spec.id == recommended_id,
             installed: installed_models.iter().any(|name| name == spec.id),
+            custom: false,
+            path: None,
+            sha256: None,
         })
         .collect();
     OllamaModelCatalogView {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useI18n } from "./i18n";
+import { LocalModelsPanel, useLocalModels } from "./LocalModels";
 import { Select } from "./Select";
 
 type CadParameters = Record<string, string | number> & { template: string };
@@ -146,6 +147,7 @@ export function CadStudio() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const initialized = useRef(false);
+  const localModels = useLocalModels("cad");
 
   const numberFormat = useMemo(() => new Intl.NumberFormat(localeTag, { maximumFractionDigits: 1 }), [localeTag]);
   const formatNumber = useCallback((value: number | null | undefined, digits = 1): string => {
@@ -211,8 +213,10 @@ export function CadStudio() {
   }, [activeFields, fields]);
 
   const templateOptions = useMemo(() => templates.map((item) => ({ value: item.id, label: t("cad.template." + item.id) || item.name })), [templates, t]);
-  const inputOptions = useMemo(() => inputs.map((item) => ({ value: item.relative_path, label: item.name + " · " + item.kind.toUpperCase() + " · " + formatBytes(item.bytes) })), [inputs]);
-  const selectedInput = inputs.find((item) => item.relative_path === source) ?? null;
+  const ownCad = useMemo(() => new Map((localModels.view?.models ?? []).map((item) => [item.relative_path, item])), [localModels.view]);
+  const visibleInputs = useMemo(() => inputs.filter((item) => { const own = ownCad.get(item.relative_path); return !own || own.status === "ready"; }), [inputs, ownCad]);
+  const inputOptions = useMemo(() => visibleInputs.map((item) => ({ value: item.relative_path, label: item.name + " · " + item.kind.toUpperCase() + " · " + formatBytes(item.bytes) + (ownCad.has(item.relative_path) ? " · " + t("localModels.own") : "") })), [visibleInputs, ownCad, t]);
+  const selectedInput = visibleInputs.find((item) => item.relative_path === source) ?? null;
   const targetOptions = useMemo(() => {
     if (!selectedInput) return [];
     if (selectedInput.kind === "fcstd") return ["step"];
@@ -378,7 +382,7 @@ export function CadStudio() {
           </div>
           <div className="music-source">
             <label>{t("cad.sourceLabel")}
-              <Select value={source} onChange={(value) => { setSource(value); setTarget(""); }} options={inputOptions} placeholder={t("cad.noInputs")} disabled={inputs.length === 0 || busy !== null} />
+              <Select value={source} onChange={(value) => { setSource(value); setTarget(""); }} options={inputOptions} placeholder={t("cad.noInputs")} disabled={visibleInputs.length === 0 || busy !== null} />
             </label>
             <button type="button" className="secondary" onClick={() => void importModel()} disabled={busy !== null}>{busy === "import" ? t("cad.importing") : t("cad.chooseModel")}</button>
           </div>
@@ -392,6 +396,7 @@ export function CadStudio() {
           <div className="form-actions">
             <button type="button" className="primary" onClick={() => void enqueueConversion()} disabled={convertDisabled}>{busy === "convert" ? t("cad.converting") : t("cad.convert")}</button>
           </div>
+          <LocalModelsPanel kind="cad" controller={localModels} compact />
         </div>
       </div>
 

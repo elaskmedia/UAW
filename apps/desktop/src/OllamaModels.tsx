@@ -1,4 +1,5 @@
 import { useI18n } from "./i18n";
+import { LocalModelsPanel, useLocalModels } from "./LocalModels";
 
 export type OllamaModelEntry = {
   id: string;
@@ -10,6 +11,9 @@ export type OllamaModelEntry = {
   source_url: string;
   recommended: boolean;
   installed: boolean;
+  custom?: boolean;
+  path?: string | null;
+  sha256?: string | null;
 };
 
 export type OllamaModelCatalog = {
@@ -50,6 +54,7 @@ type Props = {
   onPull: (entry: OllamaModelEntry) => void;
   onCancel: (model: string) => void;
   onUse: (model: string) => void;
+  onModelsChanged?: () => void;
 };
 
 export function OllamaModels({
@@ -68,8 +73,10 @@ export function OllamaModels({
   onPull,
   onCancel,
   onUse,
+  onModelsChanged,
 }: Props) {
   const { t } = useI18n();
+  const localModels = useLocalModels("text", onModelsChanged);
   const rootClass = compact ? "model-setup compact" : "model-setup model-panel";
   const sizeLabel = (bytes: number) => bytes >= 1073741824
     ? `${(bytes / 1073741824).toFixed(1)} ${t("unit.gb")}`
@@ -99,6 +106,7 @@ export function OllamaModels({
             <span className="muted">{installProgress.message}{installProgress.total ? ` · ${Math.min(100, Math.round((installProgress.downloaded / installProgress.total) * 100))}%` : ""}</span>
           </div>
         ) : null}
+        <LocalModelsPanel kind="text" controller={localModels} allowImport compact />
       </section>
     );
   }
@@ -129,14 +137,18 @@ export function OllamaModels({
           <div>
             <div className="model-name-row">
               <strong>{selected.display_name}</strong>
+              {selected.custom ? <span className="model-badge installed">{t("models.custom")}</span> : null}
               {selected.recommended ? <span className="model-badge recommended">{t("models.recommended")}</span> : null}
               {selected.installed ? <span className="model-badge installed">{t("models.installed")}</span> : null}
             </div>
             <span className="model-meta">
-              {t("models.downloadSize", { size: sizeLabel(selected.size_bytes) })}
-              <i aria-hidden="true">·</i>
-              {t("models.requirements", { ram: ramLabel(selected.min_ram_bytes) })}
+              {selected.custom ? (
+                <>{t("models.downloadSize", { size: sizeLabel(selected.size_bytes) })}<i aria-hidden="true">·</i>{t("models.custom")}</>
+              ) : (
+                <>{t("models.downloadSize", { size: sizeLabel(selected.size_bytes) })}<i aria-hidden="true">·</i>{t("models.requirements", { ram: ramLabel(selected.min_ram_bytes) })}</>
+              )}
             </span>
+            {selected.custom && selected.path ? <span className="model-meta local-model-path"><code title={selected.path}>{selected.path}</code></span> : null}
           </div>
           <span className="model-parameters">{selected.parameters}</span>
         </div>
@@ -176,10 +188,11 @@ export function OllamaModels({
               >
                 <span>
                   <strong>{entry.display_name}</strong>
+                  {entry.custom ? <em>{t("models.custom")}</em> : null}
                   {entry.recommended ? <em>{t("models.recommended")}</em> : null}
                   {entry.installed ? <em>{t("models.installed")}</em> : null}
                 </span>
-                <small>{sizeLabel(entry.size_bytes)} · {t("models.requirements", { ram: ramLabel(entry.min_ram_bytes) })}</small>
+                <small>{entry.custom ? `${sizeLabel(entry.size_bytes)} · ${entry.path ?? ""}` : `${sizeLabel(entry.size_bytes)} · ${t("models.requirements", { ram: ramLabel(entry.min_ram_bytes) })}`}</small>
               </button>
             ))}
           </div>
@@ -187,6 +200,7 @@ export function OllamaModels({
       </div>
 
       <p className="model-hint">{t("models.offlineHint")}</p>
+      <LocalModelsPanel kind="text" controller={localModels} allowImport compact />
     </section>
   );
 }

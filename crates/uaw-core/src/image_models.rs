@@ -87,7 +87,7 @@ pub struct ImageModelDownloadResult {
     pub already_installed: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImageGenerationRequest {
     pub model_id: String,
@@ -533,6 +533,22 @@ pub fn build_workflow(
     model: &ImageModelSpec,
     request: &ImageGenerationRequest,
 ) -> Result<Value, String> {
+    build_workflow_for_file(model.file_name, request)
+}
+
+/// Собирает тот же ограниченный workflow для произвольного checkpoint из
+/// папки UAW. Имя файла уже проверено реестром своих моделей.
+pub fn build_workflow_for_file(
+    file_name: &str,
+    request: &ImageGenerationRequest,
+) -> Result<Value, String> {
+    if file_name.is_empty()
+        || file_name.contains('/')
+        || file_name.contains('\\')
+        || file_name.contains("..")
+    {
+        return Err("Недопустимое имя файла своей модели.".to_owned());
+    }
     let prompt = request.prompt.trim();
     if prompt.is_empty() {
         return Err("Опишите, что нужно нарисовать.".to_owned());
@@ -564,7 +580,7 @@ pub fn build_workflow(
     Ok(json!({
         "4": {
             "class_type": "CheckpointLoaderSimple",
-            "inputs": { "ckpt_name": model.file_name }
+            "inputs": { "ckpt_name": file_name }
         },
         "5": {
             "class_type": "EmptyLatentImage",
@@ -608,12 +624,62 @@ pub fn build_workflow(
     }))
 }
 
-/// Проверяет модель и оборудование перед постановкой задания в очередь.
-pub fn prepare_generation(
+/// Подготовленное изображение вместе с параметрами и провенансом для
+/// сохраняемой очереди: отдельно для модели каталога и своей модели.
+#[derive(Debug, Clone, Serialize)]
+pub struct PreparedImageGeneration {
+    pub label: String,
+    pub workflow: Value,
+    pub parameters: Value,
+    pub provenance: Value,
+}
+
+fn workflow_sha256(workflow: &Value) -> String {
+    let bytes = serde_json::to_vec(workflow).unwrap_or_default();
+    Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub fn prepare_generation_with_provenance(
     storage_root: &Path,
     hardware: Option<&HardwareReport>,
     request: &ImageGenerationRequest,
-) -> Result<(String, Value), String> {
+) -> Result<PreparedImageGeneration, String> {
+    if request
+        .model_id
+        .starts_with(crate::local_models::IMAGE_CUSTOM_PREFIX)
+    {
+        let record = crate::local_models::ready_image_model(storage_root, &request.model_id)?;
+        let workflow = build_workflow_for_file(&record.file_name, request)?;
+        let label = format!(
+            "{} (своя) · {}×{} · {} шагов",
+            record.name, request.width, request.height, request.steps
+        );
+        let provenance = json!({
+            "model_id": record.id,
+            "model_name": record.name,
+            "custom": true,
+            "source": "local_file",
+            "file_name": record.file_name,
+            "relative_path": record.relative_path,
+            "path": record.path,
+            "size_bytes": record.size_bytes,
+            "sha256": record.sha256,
+            "verified_at_unix_ms": record.verified_at_unix_ms,
+            "engine": {"name": "ComfyUI", "version": "0.49.0"},
+            "workflow_name": "uaw-checkpoint-simple-v1",
+            "workflow_sha256": workflow_sha256(&workflow),
+            "local_only": true
+        });
+        return Ok(PreparedImageGeneration {
+            label,
+            workflow,
+            parameters: serde_json::to_value(request).map_err(|error| error.to_string())?,
+            provenance,
+        });
+    }
     let model = find_model(&request.model_id)?;
     if model_integrity(storage_root, model) != "ok" {
         return Err(format!(
@@ -630,7 +696,37 @@ pub fn prepare_generation(
         "{} · {}×{} · {} шагов",
         model.name, request.width, request.height, request.steps
     );
-    Ok((label, workflow))
+    let provenance = json!({
+        "model_id": model.id,
+        "model_name": model.name,
+        "custom": false,
+        "source": "catalog",
+        "file_name": model.file_name,
+        "size_bytes": model.size_bytes,
+        "sha256": model.sha256,
+        "url": model.url,
+        "license": model.license,
+        "engine": {"name": "ComfyUI", "version": "0.49.0"},
+        "workflow_name": "uaw-checkpoint-simple-v1",
+        "workflow_sha256": workflow_sha256(&workflow),
+        "local_only": true
+    });
+    Ok(PreparedImageGeneration {
+        label,
+        workflow,
+        parameters: serde_json::to_value(request).map_err(|error| error.to_string())?,
+        provenance,
+    })
+}
+
+/// Проверяет модель и оборудование перед постановкой задания в очередь.
+pub fn prepare_generation(
+    storage_root: &Path,
+    hardware: Option<&HardwareReport>,
+    request: &ImageGenerationRequest,
+) -> Result<(String, Value), String> {
+    let prepared = prepare_generation_with_provenance(storage_root, hardware, request)?;
+    Ok((prepared.label, prepared.workflow))
 }
 
 /// Отметка для диагностики: не даёт повторно считать модель исправной после

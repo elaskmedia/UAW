@@ -39,3 +39,4 @@
 - [ADR-037](ADR-037-local-3d-cad-cadquery-blender-freecad.md) — P9: локальные 3D/CAD-задания, шаблоны CadQuery, конвертация Blender и экспорт FreeCADCmd в restricted sandbox, проверка геометрии trimesh до публикации, очередь и артефакты.
 - [ADR-038](ADR-038-portable-data-location-and-settings.md) — расположение данных по умолчанию рядом с программой UAW, ручной выбор папки в настройках с применением после перезапуска, сохранение прежней папки `%LOCALAPPDATA%\UAW` до переноса данных.
 - [ADR-039](ADR-039-application-updates-and-distribution.md) — подписанные обновления приложения через Tauri updater, статический `latest.json`, release-конвейер GitHub Actions и матрица совместимости форматов.
+- [ADR-040](ADR-040-local-user-models.md) — реестр своих уже скачанных моделей, папки и профили движков, проверка форматов, провенанс, скрытие и импорт GGUF в Ollama.

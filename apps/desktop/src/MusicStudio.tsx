@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useI18n } from "./i18n";
+import { LocalModelsPanel, useLocalModels } from "./LocalModels";
 import { Select } from "./Select";
 
 type MusicParameters = {
@@ -111,6 +112,7 @@ export function MusicStudio({ embedded = false, instrumentalOnly = false }: { em
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const localModels = useLocalModels("music");
 
   const refresh = useCallback(async () => {
     try {
@@ -295,6 +297,7 @@ export function MusicStudio({ embedded = false, instrumentalOnly = false }: { em
           </div>
           <p className="music-hint">{t("music.engineHint")}</p>
           {engine?.log_tail?.length ? <details><summary>{t("music.engineLog")}</summary><pre>{engine.log_tail.join("\n")}</pre></details> : null}
+          <LocalModelsPanel kind="music" controller={localModels} compact />
         </div>
 
         <div className="panel music-compose-panel">
