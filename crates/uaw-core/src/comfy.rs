@@ -459,12 +459,24 @@ impl ComfyService {
                     .lock()
                     .map_err(|_| "ComfyUI queue lock poisoned".to_owned())?;
                 let now = now_ms();
-                if attempts < 3 {
+                // Холодный запуск ComfyUI занимает десятки секунд. Пока сервер
+                // ещё не принимает соединения, оставляем задание в очереди,
+                // чтобы следующий шаг фонового обработчика повторил отправку.
+                // Ошибки уже принятого workflow по-прежнему ограничены тремя
+                // попытками.
+                let connection_failure = error.contains("ComfyUI connection failed");
+                let max_attempts = if connection_failure { 45 } else { 3 };
+                let next_attempt = if connection_failure {
+                    now
+                } else {
+                    now + 2_000 * attempts
+                };
+                if attempts < max_attempts {
                     connection
                         .execute(
                             "UPDATE comfy_jobs SET status='queued',error=?,next_attempt_at_unix_ms=?, \
                              updated_at_unix_ms=? WHERE id=?",
-                            params![error, now + 2_000 * attempts, now, id],
+                            params![error, next_attempt, now, id],
                         )
                         .map_err(|db| db.to_string())?;
                 } else {
@@ -1382,6 +1394,71 @@ mod tests {
         assert_eq!(repeated.parameters, video.parameters);
         assert_eq!(repeated.provenance, video.provenance);
         assert_ne!(repeated.id, video.id);
+    }
+
+    #[test]
+    fn queued_job_waits_for_comfyui_to_start_accepting_requests() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for index in 0..7 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 2048];
+                let _ = stream.read(&mut request);
+                if index < 5 {
+                    // Соединение закрыто без HTTP-ответа: так выглядит сервер,
+                    // который уже занял порт, но ещё не принимает задания.
+                    continue;
+                }
+                let body = if index == 5 {
+                    json!({"prompt_id":"prompt-after-startup"}).to_string()
+                } else {
+                    json!({
+                        "prompt-after-startup": {
+                            "outputs": {},
+                            "status": {"completed": true, "status_str": "success"}
+                        }
+                    })
+                    .to_string()
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+
+        let directory = tempdir().unwrap();
+        let root = directory.path().join("data");
+        let endpoint = validate_endpoint(&format!("http://{address}")).unwrap();
+        let service = ComfyService::with_storage(Some(endpoint), &root).unwrap();
+        let queued = service
+            .enqueue_job(
+                Some("после запуска"),
+                json!({"1": {"class_type": "SaveImage"}}),
+            )
+            .unwrap();
+        for _ in 0..5 {
+            service.process_queue_once().unwrap();
+            let waiting = service.get_job(queued.id).unwrap();
+            assert_eq!(waiting.status, "queued", "{:?}", waiting.error);
+            assert!(waiting.error.unwrap().contains("ComfyUI connection failed"));
+        }
+        service.process_queue_once().unwrap();
+        let submitted = service.get_job(queued.id).unwrap();
+        assert_eq!(submitted.status, "submitted", "{:?}", submitted.error);
+        assert_eq!(submitted.prompt_id.as_deref(), Some("prompt-after-startup"));
+        service.process_queue_once().unwrap();
+        let completed = service.get_job(queued.id).unwrap();
+        assert_eq!(completed.status, "completed", "{:?}", completed.error);
+        server.join().unwrap();
     }
 
     #[test]

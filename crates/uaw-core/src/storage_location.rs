@@ -104,6 +104,20 @@ pub fn looks_like_data_root(directory: &Path) -> bool {
         .any(|relative| directory.join(relative).exists())
 }
 
+/// То же, но без `config/uaw.json`: в папке программы этот файл является
+/// bootstrap-настройкой и сам по себе не означает наличия пользовательских
+/// данных. Иначе после сброса ручного выбора UAW не смог бы вернуться к
+/// прежнему корню.
+pub fn looks_like_data_root_without_bootstrap_config(directory: &Path) -> bool {
+    if !directory.is_dir() {
+        return false;
+    }
+    DATA_MARKERS
+        .iter()
+        .filter(|relative| **relative != "config/uaw.json")
+        .any(|relative| directory.join(relative).exists())
+}
+
 /// Значение поля storage_root из файла настроек, если оно задано.
 pub fn saved_storage_root(config_file: &Path) -> Option<PathBuf> {
     configured_storage_root(config_file)
@@ -196,7 +210,7 @@ pub fn resolve_storage_location_with(
         }
     }
 
-    let portable_has_data = looks_like_data_root(program_dir);
+    let portable_has_data = looks_like_data_root_without_bootstrap_config(program_dir);
     let (candidate, source) = if portable_has_data {
         (program_dir.to_path_buf(), LocationSource::Portable)
     } else if let Some(legacy) = legacy_root.clone() {
@@ -419,6 +433,22 @@ mod tests {
             resolve_storage_location_with(&program, &settings, None, Some(&legacy)).unwrap();
         assert_eq!(location.root, program);
         assert_eq!(location.source, LocationSource::Portable);
+    }
+
+    #[test]
+    fn bootstrap_config_does_not_hide_an_existing_legacy_root() {
+        let directory = tempdir().unwrap();
+        let program = directory.path().join("UAW");
+        let legacy = directory.path().join("legacy");
+        fs::create_dir_all(&program).unwrap();
+        make_data_root(&legacy);
+        let settings = program.join("config").join("uaw.json");
+        save_storage_root_override_at(&settings, None).unwrap();
+
+        let location =
+            resolve_storage_location_with(&program, &settings, None, Some(&legacy)).unwrap();
+        assert_eq!(location.root, legacy);
+        assert_eq!(location.source, LocationSource::Legacy);
     }
 
     #[test]

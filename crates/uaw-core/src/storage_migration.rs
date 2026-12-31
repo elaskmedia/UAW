@@ -10,8 +10,8 @@
 //! восстанавливает прежний выбор папки данных.
 
 use crate::storage_location::{
-    looks_like_data_root, plain_path, save_storage_root_override_at, saved_storage_root,
-    validate_storage_directory, StorageLocation,
+    looks_like_data_root, looks_like_data_root_without_bootstrap_config, plain_path,
+    save_storage_root_override_at, saved_storage_root, validate_storage_directory, StorageLocation,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -72,6 +72,11 @@ pub struct MigrationEntry {
     pub done: bool,
     #[serde(default)]
     pub cleaned: bool,
+    /// Запись старого корня, которая не копируется, потому что в папке
+    /// программы уже есть собственный bootstrap-конфиг. После перезапуска
+    /// она всё равно удаляется из старого корня как перенесённая.
+    #[serde(default)]
+    pub skip_copy: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -340,6 +345,7 @@ fn collect_entries(source_root: &Path, program_dir: &Path) -> Vec<MigrationEntry
             files,
             done: false,
             cleaned: false,
+            skip_copy: false,
         });
     }
     entries.sort_by(|left, right| {
@@ -349,6 +355,50 @@ fn collect_entries(source_root: &Path, program_dir: &Path) -> Vec<MigrationEntry
             .then_with(|| left.name.cmp(&right.name))
     });
     entries
+}
+
+/// Разрешает перенос в уже существующую папку программы, если в ней нет
+/// данных UAW и переносимые записи не сталкиваются с посторонними файлами.
+/// Собственный bootstrap-конфиг программы сохраняется, а его старая копия
+/// в источнике после успешного перезапуска только удаляется.
+fn merge_into_program_directory(
+    program_dir: &Path,
+    source_root: &Path,
+    target_root: &Path,
+    entries: &mut [MigrationEntry],
+) -> Option<String> {
+    if !same_path(target_root, program_dir)
+        || same_path(source_root, program_dir)
+        || !target_root.is_dir()
+    {
+        return Some(
+            "В выбранной папке уже есть файлы. Перенос возможен только в новую или пустую папку."
+                .to_owned(),
+        );
+    }
+    if looks_like_data_root_without_bootstrap_config(target_root) {
+        return Some(
+            "В папке программы уже есть данные UAW. Выберите новую или пустую папку.".to_owned(),
+        );
+    }
+    for entry in entries {
+        let destination = target_root.join(&entry.name);
+        if !destination.exists() {
+            continue;
+        }
+        if entry.name == "config" {
+            entry.skip_copy = true;
+            entry.done = true;
+            entry.bytes = 0;
+            entry.files = 0;
+            continue;
+        }
+        return Some(format!(
+            "В папке программы уже есть объект «{}». Выберите новую или пустую папку.",
+            entry.name
+        ));
+    }
+    None
 }
 
 fn plan_between(
@@ -379,13 +429,14 @@ fn plan_between(
     let target_not_empty = !target_is_file
         && target_root.is_dir()
         && fs::read_dir(target_root).is_ok_and(|mut entries| entries.next().is_some());
+    let mut entries = collect_entries(source_root, program_dir);
     if target_not_empty {
-        reasons.push(
-            "В выбранной папке уже есть файлы. Перенос возможен только в новую или пустую папку."
-                .to_owned(),
-        );
+        if let Some(reason) =
+            merge_into_program_directory(program_dir, source_root, target_root, &mut entries)
+        {
+            reasons.push(reason);
+        }
     }
-    let entries = collect_entries(source_root, program_dir);
     if entries.is_empty() && ollama.is_none() {
         reasons.push("В текущей папке данных нет данных для переноса.".to_owned());
     }
@@ -433,7 +484,11 @@ pub fn plan_migration(
         total_files,
         free_bytes,
         target_not_empty,
-        target_has_data: looks_like_data_root(target_root),
+        target_has_data: if same_path(target_root, program_dir) {
+            looks_like_data_root_without_bootstrap_config(target_root)
+        } else {
+            looks_like_data_root(target_root)
+        },
         ollama_source: ollama_models.map(plain_path).unwrap_or_default(),
         ollama_target: plain_path(&ollama_target),
         ollama_bytes,
@@ -684,9 +739,40 @@ fn copy_entry_verified(src: &Path, dst: &Path, ctx: &mut CopyContext) -> Result<
     Ok(())
 }
 
-fn cleanup_target_root(target_root: &Path, preexisted: bool) -> Vec<String> {
+fn cleanup_target_root(
+    target_root: &Path,
+    preexisted: bool,
+    journal: &MigrationJournal,
+    program_dir: &Path,
+) -> Vec<String> {
     let mut errors = Vec::new();
     if !target_root.exists() {
+        return errors;
+    }
+    if preexisted && same_path(target_root, program_dir) {
+        // В папке программы уже лежат исполняемые файлы. После ошибки
+        // удаляем только записи, которые создал этот перенос: план не
+        // разрешает слияние с уже существующими одноимёнными данными.
+        for entry in &journal.entries {
+            if entry.skip_copy {
+                continue;
+            }
+            let path = target_root.join(&entry.name);
+            if !path.exists() {
+                continue;
+            }
+            let result = if path.is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+            if let Err(error) = result {
+                errors.push(format!(
+                    "Не удалось удалить частичную копию «{}»: {error}",
+                    plain_path(&path)
+                ));
+            }
+        }
         return errors;
     }
     if !preexisted {
@@ -843,6 +929,9 @@ fn run_copy(
     let target_root = PathBuf::from(&journal.target_root);
     for index in 0..journal.entries.len() {
         let entry = journal.entries[index].clone();
+        if entry.skip_copy || entry.done {
+            continue;
+        }
         let src = source_root.join(&entry.name);
         let dst = target_root.join(&entry.name);
         ctx.emit("copying", &entry.name, true);
@@ -954,7 +1043,12 @@ pub fn execute_move_with(
     write_journal_at(&journal_path, &journal)?;
     emit_progress(progress, &journal, "copying", "");
     if let Err(error) = run_copy(&mut journal, &journal_path, true, progress) {
-        let cleanup_errors = cleanup_target_root(target_root, target_preexisted);
+        let cleanup_errors = cleanup_target_root(
+            target_root,
+            target_preexisted,
+            &journal,
+            &location.program_dir,
+        );
         journal.phase = PHASE_FAILED.to_owned();
         journal.error = Some(error.clone());
         journal.cleanup_errors.extend(cleanup_errors);
@@ -963,7 +1057,12 @@ pub fn execute_move_with(
         return Err(error);
     }
     if let Err(error) = save_storage_root_override_at(&location.settings_file, Some(target_root)) {
-        let cleanup_errors = cleanup_target_root(target_root, target_preexisted);
+        let cleanup_errors = cleanup_target_root(
+            target_root,
+            target_preexisted,
+            &journal,
+            &location.program_dir,
+        );
         journal.phase = PHASE_FAILED.to_owned();
         journal.error = Some(error.clone());
         journal.cleanup_errors.extend(cleanup_errors);
@@ -994,7 +1093,19 @@ pub fn execute_rollback(
         return Err("Откат выполняется из новой папки данных после переноса.".to_owned());
     }
     let target_root = PathBuf::from(&existing.source_root);
-    if target_root.exists() {
+    let previous = existing.previous_manual_root.as_deref().map(PathBuf::from);
+    let program_dir = location.program_dir.clone();
+    let mut entries = collect_entries(&location.root, &program_dir);
+    if entries.is_empty() {
+        return Err("В текущей папке данных нет данных для возврата.".to_owned());
+    }
+    if target_root.exists() && same_path(&target_root, &program_dir) {
+        if let Some(reason) =
+            merge_into_program_directory(&program_dir, &location.root, &target_root, &mut entries)
+        {
+            return Err(reason);
+        }
+    } else if target_root.exists() {
         let empty = fs::read_dir(&target_root).is_ok_and(|mut entries| entries.next().is_none());
         if !empty {
             return Err(format!(
@@ -1002,12 +1113,6 @@ pub fn execute_rollback(
                 plain_path(&target_root)
             ));
         }
-    }
-    let previous = existing.previous_manual_root.as_deref().map(PathBuf::from);
-    let program_dir = location.program_dir.clone();
-    let entries = collect_entries(&location.root, &program_dir);
-    if entries.is_empty() {
-        return Err("В текущей папке данных нет данных для возврата.".to_owned());
     }
     let total_bytes: u64 = entries.iter().map(|entry| entry.bytes).sum();
     let free = crate::installer::free_disk_bytes(&existing_ancestor(&target_root));
@@ -1035,7 +1140,8 @@ pub fn execute_rollback(
     write_journal_at(&journal_path, &journal)?;
     emit_progress(progress, &journal, "copying", "");
     if let Err(error) = run_copy(&mut journal, &journal_path, false, progress) {
-        let cleanup_errors = cleanup_target_root(&target_root, target_preexisted);
+        let cleanup_errors =
+            cleanup_target_root(&target_root, target_preexisted, &journal, &program_dir);
         journal.phase = PHASE_FAILED.to_owned();
         journal.error = Some(error.clone());
         journal.cleanup_errors.extend(cleanup_errors);
@@ -1043,9 +1149,12 @@ pub fn execute_rollback(
         let _ = write_journal_at(&journal_path, &journal);
         return Err(error);
     }
-    if let Err(error) = save_storage_root_override_at(&location.settings_file, previous.as_deref())
-    {
-        let cleanup_errors = cleanup_target_root(&target_root, target_preexisted);
+    // На время следующего запуска явно выбираем прежний корень. Для отката
+    // в папку программы это необходимо: до очистки в ней ещё лежит копия
+    // данных, и без явного выбора UAW снова открылся бы из неё.
+    if let Err(error) = save_storage_root_override_at(&location.settings_file, Some(&target_root)) {
+        let cleanup_errors =
+            cleanup_target_root(&target_root, target_preexisted, &journal, &program_dir);
         journal.phase = PHASE_FAILED.to_owned();
         journal.error = Some(error.clone());
         journal.cleanup_errors.extend(cleanup_errors);
@@ -1073,8 +1182,12 @@ pub fn reconcile_on_startup(location: &StorageLocation) -> Option<MigrationJourn
             // Процесс завершился во время копирования: исходная папка цела,
             // удаляем частичную копию в новой папке.
             if at_source {
-                let cleanup_errors =
-                    cleanup_target_root(Path::new(&journal.target_root), journal.target_preexisted);
+                let cleanup_errors = cleanup_target_root(
+                    Path::new(&journal.target_root),
+                    journal.target_preexisted,
+                    &journal,
+                    &location.program_dir,
+                );
                 journal.cleanup_errors = cleanup_errors;
             }
             journal.phase = PHASE_FAILED.to_owned();
@@ -1090,9 +1203,21 @@ pub fn reconcile_on_startup(location: &StorageLocation) -> Option<MigrationJourn
             changed = true;
         }
         PHASE_ROLLBACK_AWAITING_RESTART if at_target => {
-            let errors = cleanup_source(&mut journal, &location.program_dir);
+            let mut errors = cleanup_source(&mut journal, &location.program_dir);
+            if errors.is_empty() {
+                let previous = journal.previous_manual_root.as_deref().map(PathBuf::from);
+                if let Err(error) =
+                    save_storage_root_override_at(&location.settings_file, previous.as_deref())
+                {
+                    errors.push(format!(
+                        "Не удалось восстановить прежний выбор папки данных: {error}"
+                    ));
+                }
+            }
             journal.cleanup_errors = errors;
-            journal.phase = PHASE_ROLLED_BACK.to_owned();
+            if journal.cleanup_errors.is_empty() {
+                journal.phase = PHASE_ROLLED_BACK.to_owned();
+            }
             changed = true;
         }
         _ => {}
@@ -1113,15 +1238,41 @@ pub fn retry_cleanup(location: &StorageLocation) -> Option<MigrationJournal> {
         return Some(journal);
     }
     match journal.phase.as_str() {
-        PHASE_COMPLETED | PHASE_ROLLED_BACK | PHASE_AWAITING_RESTART => {
+        PHASE_COMPLETED
+        | PHASE_ROLLED_BACK
+        | PHASE_AWAITING_RESTART
+        | PHASE_ROLLBACK_AWAITING_RESTART => {
             let had_errors = !journal.cleanup_errors.is_empty();
-            if !had_errors && journal.phase != PHASE_AWAITING_RESTART {
+            if !had_errors
+                && journal.phase != PHASE_AWAITING_RESTART
+                && journal.phase != PHASE_ROLLBACK_AWAITING_RESTART
+            {
                 return Some(journal);
             }
             let errors = cleanup_source(&mut journal, &location.program_dir);
             journal.cleanup_errors = errors;
             if journal.phase == PHASE_AWAITING_RESTART {
                 journal.phase = PHASE_COMPLETED.to_owned();
+            }
+            if matches!(
+                journal.phase.as_str(),
+                PHASE_ROLLED_BACK | PHASE_ROLLBACK_AWAITING_RESTART
+            ) && journal.cleanup_errors.is_empty()
+            {
+                let selected_target = saved_storage_root(&location.settings_file)
+                    .is_some_and(|path| same_path(&path, &location.root));
+                if selected_target {
+                    let previous = journal.previous_manual_root.as_deref().map(PathBuf::from);
+                    if let Err(error) =
+                        save_storage_root_override_at(&location.settings_file, previous.as_deref())
+                    {
+                        journal.cleanup_errors.push(format!(
+                            "Не удалось восстановить прежний выбор папки данных: {error}"
+                        ));
+                    } else if journal.phase == PHASE_ROLLBACK_AWAITING_RESTART {
+                        journal.phase = PHASE_ROLLED_BACK.to_owned();
+                    }
+                }
             }
             journal.updated_at_unix_ms = now_ms();
             let _ = write_journal_at(&journal_path, &journal);
@@ -1134,6 +1285,13 @@ pub fn retry_cleanup(location: &StorageLocation) -> Option<MigrationJournal> {
 /// Повторная попытка перенести модели Ollama, если при первом переносе
 /// Ollama была запущена.
 pub fn retry_ollama(location: &StorageLocation) -> Result<MigrationJournal, String> {
+    retry_ollama_with(location, crate::ollama_setup::is_listening())
+}
+
+fn retry_ollama_with(
+    location: &StorageLocation,
+    ollama_running: bool,
+) -> Result<MigrationJournal, String> {
     let journal_path = journal_for(&location.settings_file);
     let mut journal =
         read_journal_at(&journal_path).ok_or_else(|| "Нет журнала переноса данных.".to_owned())?;
@@ -1152,7 +1310,7 @@ pub fn retry_ollama(location: &StorageLocation) -> Result<MigrationJournal, Stri
         write_journal_at(&journal_path, &journal)?;
         return Ok(journal);
     }
-    if crate::ollama_setup::is_listening() {
+    if ollama_running {
         return Err("Ollama запущена. Закройте Ollama и повторите перенос её моделей.".to_owned());
     }
     let target = if ollama.target.is_empty() {
@@ -1163,10 +1321,11 @@ pub fn retry_ollama(location: &StorageLocation) -> Result<MigrationJournal, Stri
     if !target.starts_with(&location.root) && !is_within(&target, &location.root) {
         return Err("Каталог моделей Ollama вне текущей папки данных.".to_owned());
     }
-    let (bytes, files) = tree_stats(&source);
     let mut ctx = CopyContext {
-        total_bytes: journal.total_bytes.saturating_add(bytes),
-        total_files: journal.total_files.saturating_add(files),
+        // Модели уже учтены в общем объёме журнала, даже если первый проход
+        // пропустил их из-за запущенной Ollama.
+        total_bytes: journal.total_bytes,
+        total_files: journal.total_files,
         copied_bytes: journal.copied_bytes,
         copied_files: journal.copied_files,
         last_emit: Instant::now() - Duration::from_secs(1),
@@ -1182,16 +1341,15 @@ pub fn retry_ollama(location: &StorageLocation) -> Result<MigrationJournal, Stri
     }
     journal.copied_bytes = ctx.copied_bytes;
     journal.copied_files = ctx.copied_files;
-    journal.total_bytes = ctx.total_bytes;
-    journal.total_files = ctx.total_files;
     journal.updated_at_unix_ms = now_ms();
     write_journal_at(&journal_path, &journal)?;
     Ok(journal)
 }
 
 /// Папка назначения по умолчанию для переноса: папка программы UAW.
-/// Если она уже содержит данные, план переноса в неё будет отклонён как
-/// совпадающий с источником, и пользователь сможет выбрать другую папку.
+/// Если в ней уже есть данные UAW, план переноса будет отклонён, и
+/// пользователь сможет выбрать другую папку. Исполняемые файлы и
+/// bootstrap-настройки самой программы переносу не мешают.
 pub fn default_destination(program_dir: &Path) -> PathBuf {
     program_dir.to_path_buf()
 }
@@ -1306,7 +1464,10 @@ mod tests {
 
         let journal = execute_rollback(&new_location, &mut |_| {}).unwrap();
         assert_eq!(journal.phase, PHASE_ROLLBACK_AWAITING_RESTART);
-        assert!(crate::storage_location::saved_storage_root(&settings).is_none());
+        assert_eq!(
+            crate::storage_location::saved_storage_root(&settings).as_deref(),
+            Some(source.as_path())
+        );
         assert_eq!(
             fs::read(source.join("documents/report.txt")).unwrap(),
             b"hello"
@@ -1319,6 +1480,7 @@ mod tests {
         assert_eq!(journal.phase, PHASE_ROLLED_BACK);
         assert!(journal.cleanup_errors.is_empty());
         assert!(!target.exists());
+        assert!(crate::storage_location::saved_storage_root(&settings).is_none());
         assert!(source.join("documents/report.txt").exists());
         assert!(source.join("engines/ffmpeg/bin/ffmpeg.exe").exists());
         let connection = rusqlite::Connection::open(source.join("metadata/uaw.db")).unwrap();
@@ -1373,6 +1535,141 @@ mod tests {
         assert!(plan.total_bytes >= 200_000);
         assert!(!plan.target_not_empty);
         assert!(!plan.target_has_data);
+    }
+
+    #[test]
+    fn program_directory_target_allows_program_files_but_rejects_existing_data_or_overlaps() {
+        let directory = tempdir().unwrap();
+        let (program, source, target, settings) = build_fixture(directory.path());
+        fs::write(program.join("uaw-desktop.exe"), b"exe").unwrap();
+        save_storage_root_override_at(&settings, None).unwrap();
+        fs::create_dir_all(source.join("config")).unwrap();
+        fs::write(source.join("config").join("uaw.json"), b"legacy-config").unwrap();
+        let location = make_location(&source, &program, &settings);
+
+        let plan = plan_migration(&location, &program, None, false);
+        assert!(plan.possible, "{:?}", plan.reasons);
+        assert!(plan.target_not_empty);
+        assert!(!plan.target_has_data);
+        let config = plan
+            .entries
+            .iter()
+            .find(|entry| entry.name == "config")
+            .unwrap();
+        assert!(config.skip_copy);
+        assert!(config.done);
+        assert_eq!(config.bytes, 0);
+
+        // Посторонний одноимённый каталог в папке программы не перезаписывается.
+        fs::create_dir_all(source.join("runtime")).unwrap();
+        fs::create_dir_all(program.join("runtime")).unwrap();
+        let plan = plan_migration(&location, &program, None, false);
+        assert!(!plan.possible);
+        assert!(plan.reasons.iter().any(|reason| reason.contains("runtime")));
+        fs::remove_dir_all(program.join("runtime")).unwrap();
+
+        // Если в папке программы уже есть данные, слияние запрещено.
+        make_db(&program.join("metadata").join("uaw.db"));
+        let plan = plan_migration(&location, &program, None, false);
+        assert!(!plan.possible);
+        assert!(plan.target_has_data);
+        let _ = target;
+    }
+
+    #[test]
+    fn migration_into_program_directory_keeps_program_and_bootstrap_config() {
+        let directory = tempdir().unwrap();
+        let (program, source, _, settings) = build_fixture(directory.path());
+        fs::write(program.join("uaw-desktop.exe"), b"exe").unwrap();
+        save_storage_root_override_at(&settings, None).unwrap();
+        fs::create_dir_all(source.join("config")).unwrap();
+        fs::write(source.join("config").join("uaw.json"), b"legacy-config").unwrap();
+        let location = make_location(&source, &program, &settings);
+
+        let journal = execute_move_with(&location, &program, None, false, &mut |_| {}).unwrap();
+        assert_eq!(journal.phase, PHASE_AWAITING_RESTART);
+        assert_eq!(fs::read(program.join("uaw-desktop.exe")).unwrap(), b"exe");
+        assert_ne!(
+            fs::read(program.join("config").join("uaw.json")).unwrap(),
+            b"legacy-config"
+        );
+        assert_eq!(
+            crate::storage_location::saved_storage_root(&settings).as_deref(),
+            Some(program.as_path())
+        );
+
+        let new_location = make_location(&program, &program, &settings);
+        let journal = reconcile_on_startup(&new_location).unwrap();
+        assert_eq!(journal.phase, PHASE_COMPLETED);
+        assert!(journal.cleanup_errors.is_empty());
+        assert!(!source.exists());
+        assert!(program.join("uaw-desktop.exe").exists());
+        assert!(program.join("documents").join("report.txt").exists());
+        assert!(program.join("metadata").join("uaw.db").exists());
+    }
+
+    #[test]
+    fn failed_copy_into_program_directory_removes_only_copied_entries() {
+        let directory = tempdir().unwrap();
+        let (program, source, _, settings) = build_fixture(directory.path());
+        fs::write(program.join("uaw-desktop.exe"), b"exe").unwrap();
+        save_storage_root_override_at(&settings, None).unwrap();
+        let config_before = fs::read(program.join("config").join("uaw.json")).unwrap();
+        fs::write(source.join("metadata").join("uaw.db"), b"not a database").unwrap();
+        let location = make_location(&source, &program, &settings);
+
+        let error = execute_move_with(&location, &program, None, false, &mut |_| {})
+            .expect_err("повреждённая база должна остановить перенос");
+        assert!(!error.is_empty());
+        assert_eq!(fs::read(program.join("uaw-desktop.exe")).unwrap(), b"exe");
+        assert_eq!(
+            fs::read(program.join("config").join("uaw.json")).unwrap(),
+            config_before
+        );
+        assert!(!program.join("documents").exists());
+        assert!(!program.join("engines").exists());
+        assert!(!program.join("metadata").exists());
+        assert!(source.join("documents").join("report.txt").exists());
+    }
+
+    #[test]
+    fn rollback_can_restore_portable_data_into_existing_program_directory() {
+        let directory = tempdir().unwrap();
+        let program = directory.path().join("program");
+        let target = directory.path().join("new-data");
+        let settings = program.join("config").join("uaw.json");
+        fs::create_dir_all(program.join("documents")).unwrap();
+        fs::write(program.join("documents").join("report.txt"), b"hello").unwrap();
+        fs::write(program.join("uaw-desktop.exe"), b"exe").unwrap();
+        make_db(&program.join("metadata").join("uaw.db"));
+        save_storage_root_override_at(&settings, None).unwrap();
+        let portable = make_location(&program, &program, &settings);
+
+        execute_move_with(&portable, &target, None, false, &mut |_| {}).unwrap();
+        let moved = make_location(&target, &program, &settings);
+        reconcile_on_startup(&moved).unwrap();
+        assert!(!program.join("documents").exists());
+        assert!(program.join("uaw-desktop.exe").exists());
+        assert!(settings.exists());
+
+        let journal = execute_rollback(&moved, &mut |_| {}).unwrap();
+        assert_eq!(journal.phase, PHASE_ROLLBACK_AWAITING_RESTART);
+        assert_eq!(
+            crate::storage_location::saved_storage_root(&settings).as_deref(),
+            Some(program.as_path())
+        );
+        let restored = make_location(&program, &program, &settings);
+        let journal = reconcile_on_startup(&restored).unwrap();
+        assert_eq!(journal.phase, PHASE_ROLLED_BACK);
+        assert!(journal.cleanup_errors.is_empty());
+        assert_eq!(
+            fs::read(program.join("documents").join("report.txt")).unwrap(),
+            b"hello"
+        );
+        assert!(program.join("metadata").join("uaw.db").exists());
+        assert!(program.join("uaw-desktop.exe").exists());
+        assert!(!target.exists());
+        assert!(crate::storage_location::saved_storage_root(&settings).is_none());
     }
 
     #[test]
@@ -1500,7 +1797,39 @@ mod tests {
         // Если прежняя папка моделей исчезла, повторная попытка просто
         // помечает перенос завершённым без сети и без запуска Ollama.
         fs::remove_dir_all(&ollama_models).unwrap();
-        let journal = retry_ollama(&new_location).unwrap();
+        let journal = retry_ollama_with(&new_location, false).unwrap();
         assert_eq!(journal.ollama.as_ref().unwrap().state, "absent");
+    }
+
+    #[test]
+    fn retry_ollama_moves_models_without_double_counting_total() {
+        let directory = tempdir().unwrap();
+        let (program, source, target, settings) = build_fixture(directory.path());
+        let ollama_models = directory.path().join("ollama").join("models");
+        fs::create_dir_all(ollama_models.join("blobs")).unwrap();
+        fs::write(ollama_models.join("blobs").join("blob"), vec![5u8; 4096]).unwrap();
+        let source_location = make_location(&source, &program, &settings);
+        let journal = execute_move_with(
+            &source_location,
+            &target,
+            Some(&ollama_models),
+            true,
+            &mut |_| {},
+        )
+        .unwrap();
+        let expected_total = journal.total_bytes;
+        let expected_files = journal.total_files;
+        assert_eq!(journal.ollama.as_ref().unwrap().state, "skipped_running");
+        assert!(expected_total >= 4096);
+
+        let new_location = make_location(&target, &program, &settings);
+        reconcile_on_startup(&new_location).unwrap();
+        let journal = retry_ollama_with(&new_location, false).unwrap();
+        assert_eq!(journal.ollama.as_ref().unwrap().state, "moved");
+        assert_eq!(journal.total_bytes, expected_total);
+        assert_eq!(journal.total_files, expected_files);
+        assert!(journal.copied_bytes >= 4096);
+        assert!(!ollama_models.exists());
+        assert!(target.join("engine-data/ollama/models/blobs/blob").exists());
     }
 }
