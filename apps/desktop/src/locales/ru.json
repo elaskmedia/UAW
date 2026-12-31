@@ -1277,5 +1277,13 @@
   "cleanup.confirmButton": "Удалить",
   "cleanup.report": "Удалено: {removed}, освобождено {size}.",
   "cleanup.reportFailed": "Не удалось удалить: {count}.",
-  "cleanup.errorTitle": "Не удалось проверить лишние файлы."
+  "cleanup.errorTitle": "Не удалось проверить лишние файлы.",
+  "download.speedValue": "{value} {unit}/с",
+  "download.speed": "Скорость: {speed}",
+  "download.remaining": "осталось {time}",
+  "storage.space.dataDisk": "Свободно на диске данных",
+  "storage.space.programDisk": "Свободно на диске программы",
+  "storage.space.sharedDisk": "Свободно на диске данных и программы",
+  "storage.space.freeOfTotal": "{free} из {total}",
+  "storage.space.unavailable": "сведения о свободном месте недоступны"
 }

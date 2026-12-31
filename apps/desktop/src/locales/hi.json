@@ -1277,5 +1277,13 @@
   "cleanup.confirmButton": "Remove",
   "cleanup.report": "Removed: {removed}, freed {size}.",
   "cleanup.reportFailed": "Could not remove: {count}.",
-  "cleanup.errorTitle": "Could not check for leftover files."
+  "cleanup.errorTitle": "Could not check for leftover files.",
+  "download.speedValue": "{value} {unit}/s",
+  "download.speed": "Speed: {speed}",
+  "download.remaining": "{time} left",
+  "storage.space.dataDisk": "Free on the data disk",
+  "storage.space.programDisk": "Free on the program disk",
+  "storage.space.sharedDisk": "Free on the data and program disk",
+  "storage.space.freeOfTotal": "{free} of {total}",
+  "storage.space.unavailable": "Free space information is unavailable"
 }

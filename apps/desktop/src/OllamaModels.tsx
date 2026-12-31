@@ -1,5 +1,7 @@
 import { useI18n } from "./i18n";
 import { LocalModelsPanel, useLocalModels } from "./LocalModels";
+import { DownloadRateLabel } from "./DownloadMetrics";
+import { StorageSpaceSummary } from "./StorageSpace";
 
 export type OllamaModelEntry = {
   id: string;
@@ -153,11 +155,13 @@ export function OllamaModels({
           <span className="model-parameters">{selected.parameters}</span>
         </div>
 
+        <StorageSpaceSummary compact={compact} />
         {pulling ? (
           <div className="model-progress" role="status" aria-live="polite">
             <div className="model-progress-label"><span>{t(`models.${phase}`)}</span><strong>{percent}%</strong></div>
             <div className="install-bar"><span style={{ width: `${percent}%` }} /></div>
             {progressDetail ? <small>{progressDetail}</small> : null}
+            <DownloadRateLabel progress={{ downloaded: current?.completed_bytes, total: current?.total_bytes ?? selected.size_bytes }} active={phase === "downloading"} resetKey={selected.id} />
           </div>
         ) : null}
 

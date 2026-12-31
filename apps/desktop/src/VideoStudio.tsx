@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useI18n } from "./i18n";
 import { LocalModelsPanel, useLocalModels, type LocalModel } from "./LocalModels";
+import { DownloadRateLabel } from "./DownloadMetrics";
+import { StorageSpaceSummary } from "./StorageSpace";
 import { Select } from "./Select";
 
 type VideoParameters = {
@@ -400,13 +402,14 @@ export function VideoStudio({ embedded = false }: { embedded?: boolean } = {}) {
             <div><dt>{t("video.minRam")}</dt><dd>{formatBytes(model?.min_ram_bytes ?? 0)}</dd></div>
             <div><dt>{t("video.licenseLabel")}</dt><dd>{model?.license ?? "Apache-2.0"}</dd></div>
           </dl>
+          <StorageSpaceSummary compact />
           {model ? <p className="music-hint">{model.resource_note}</p> : null}
           {model?.files.length ? <ul className="music-exports">
             {model.files.map((file) => <li key={file.role}><span className={"badge " + (file.installed ? "local" : "")}>{t(file.installed ? "video.fileReady" : "video.fileMissing")}</span><span>{file.label} · {formatBytes(file.size_bytes)}</span><code title={file.sha256}>{file.sha256.slice(0, 16)}…</code></li>)}
           </ul> : null}
           {downloading ? <div className="video-download" role="status">
             <progress max={100} value={percent} aria-label={progress?.message ?? t("video.modelDownloading")} />
-            <span>{progress?.message ?? t("video.modelDownloading")} · {percent}%</span>
+            <span>{progress?.message ?? t("video.modelDownloading")} · {percent}% <DownloadRateLabel progress={{ downloaded: progress?.downloaded_bytes, total: progress?.total_bytes }} active={progress?.phase === "download"} resetKey={model?.id} /></span>
             <button type="button" className="danger" onClick={() => void cancelDownload()}>{t("video.modelCancel")}</button>
           </div> : null}
           <div className="form-actions">

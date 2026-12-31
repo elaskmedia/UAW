@@ -1469,3 +1469,11 @@ html[data-motion="reduced"] button:active:not(:disabled), html[data-motion="redu
 .cleanup-item small { color: var(--muted); }
 .cleanup-confirm p, .storage-rollback-confirm p { margin: 0; }
 .cleanup-duplicates { margin-top: 10px; }
+
+/* Скорость загрузки и свободное место */
+.download-rate { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.model-progress > .download-rate { font-size: 10px; }
+.storage-space { display: grid; gap: 3px; margin-top: 8px; color: var(--muted); font-size: 12px; }
+.storage-space > span { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.storage-space strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.storage-space.compact { margin-top: 6px; font-size: 11px; }

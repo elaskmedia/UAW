@@ -83,6 +83,7 @@ use uaw_core::storage_migration::{
     execute_move as execute_storage_move, execute_rollback as execute_storage_rollback,
     MigrationJournal, MigrationPlan,
 };
+use uaw_core::storage_space::StorageSpaceView;
 use uaw_core::system_monitor::{sample_system_load, ServerMonitorInput, SystemLoadSample};
 use uaw_core::tools::{
     InvokeToolInput, ToolAuditView, ToolGateway, ToolOutcome, ToolPermissionMode, ToolView,
@@ -500,6 +501,15 @@ fn storage_location_view(
 ) -> Result<uaw_core::storage_location::StorageLocationView, String> {
     let active_root = desktop_storage_root(&state)?;
     uaw_core::storage_location::storage_location_view(&active_root)
+}
+
+#[tauri::command]
+fn storage_space_view(state: State<'_, DesktopState>) -> Result<StorageSpaceView, String> {
+    let location = active_storage_location(&state)?;
+    Ok(uaw_core::storage_space::storage_space_view(
+        &location.root,
+        &location.program_dir,
+    ))
 }
 
 #[tauri::command]
@@ -2546,6 +2556,7 @@ pub fn run() {
             backup_take_notice,
             backup_restart,
             storage_location_view,
+            storage_space_view,
             storage_location_set,
             storage_location_restart,
             storage_migration_plan,

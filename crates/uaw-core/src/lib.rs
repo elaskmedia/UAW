@@ -34,6 +34,7 @@ pub mod setup_center;
 pub mod storage_inventory;
 pub mod storage_location;
 pub mod storage_migration;
+pub mod storage_space;
 pub mod system_monitor;
 pub mod tools;
 pub mod video;

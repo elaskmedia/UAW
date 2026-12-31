@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { Icon } from "./Icon";
 import { useI18n } from "./i18n";
 import { LocalModelsPanel, useLocalModels, type LocalModel } from "./LocalModels";
+import { DownloadRateLabel } from "./DownloadMetrics";
+import { StorageSpaceSummary } from "./StorageSpace";
 import { Select } from "./Select";
 
 type ImageModelView = {
@@ -403,10 +405,11 @@ export function ImageTool({ onOpenSetup }: { onOpenSetup?: () => void }) {
               )}
               {selectedModel.custom ? <p className="local-model-path"><code title={selectedModel.path}>{selectedModel.path}</code></p> : null}
               {selectedModel.resource_note ? <p className="workshop-hint">{selectedModel.resource_note}</p> : null}
+              <StorageSpaceSummary compact />
               {downloadingModelId === selectedModel.id ? (
                 <div className="image-model-download" role="status">
                   <progress max={100} value={percent} aria-label={modelProgress?.message || t("imageModels.modelDownloading")} />
-                  <span>{modelProgress?.message || t("imageModels.modelPreparing")} · {percent}%</span>
+                  <span>{modelProgress?.message || t("imageModels.modelPreparing")} · {percent}% <DownloadRateLabel progress={{ downloaded: modelProgress?.downloaded_bytes, total: modelProgress?.total_bytes }} active={modelProgress?.phase === "download"} resetKey={selectedModel.id} /></span>
                   <button type="button" className="danger" onClick={() => void cancelDownload()} disabled={cancelRequested}>{cancelRequested ? t("imageModels.cancelling") : t("imageModels.cancel")}</button>
                 </div>
               ) : null}

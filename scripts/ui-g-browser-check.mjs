@@ -288,6 +288,7 @@ const mockSource = `
           return record ?? null;
         }
         case "storage_location_view": return storageLocation;
+        case "storage_space_view": return { data_root: storageLocation.active_root, program_dir: storageLocation.program_dir, data_disk: { path: storageLocation.active_root, available_bytes: 200000000000, total_bytes: 512000000000 }, program_disk: { path: storageLocation.program_dir, available_bytes: 325000000000, total_bytes: 512000000000 }, checked_at_unix_ms: now };
         case "storage_location_set": {
           const root = args?.path ?? storageLocation.program_dir;
           storageLocation = { ...storageLocation, manual_root: args?.path ?? null, pending_root: root, source: args?.path ? "manual" : "portable", restart_required: root !== storageLocation.active_root, warning: null };
@@ -624,6 +625,8 @@ try {
   await waitFor("Boolean(document.querySelector('.appearance-panel'))");
   await waitFor("Boolean(document.querySelector('.storage-location-panel .storage-facts'))");
   check(await evaluate("document.querySelector('.storage-location-panel [data-storage=active-root]')?.textContent === 'D:/UAW' && document.querySelector('.storage-location-panel')?.textContent?.includes('Папка программы') && !document.querySelector('.storage-location-panel')?.textContent?.includes('Перезапустить UAW')"), "Storage location panel did not show the portable default without a restart prompt.");
+  await waitFor("Boolean(document.querySelector('.storage-location-panel .storage-space'))");
+  check(await evaluate("(() => { const text = document.querySelector('.storage-location-panel .storage-space')?.textContent ?? ''; return text.includes('Свободно на диске') && text.includes('ГБ'); })()"), "Storage location panel did not show free disk space.");
   const appearanceLayout = await inspectLayout();
   check(appearanceLayout.documentWidth <= 1366 && appearanceLayout.overflow.length === 0 && appearanceLayout.sidebarOverflowX <= 1, "Appearance settings panel overflows: " + JSON.stringify(appearanceLayout));
   await capture("ui-g-settings-light");
@@ -658,6 +661,8 @@ try {
   await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.includes('Настройки'))?.click()");
   await waitFor("Boolean(document.querySelector('.storage-journal[data-migration-phase=completed]'))");
   check(await evaluate("document.querySelector('.storage-journal')?.textContent?.includes('Старая папка очищена') && Boolean(document.querySelector('.storage-journal')?.textContent?.includes('Перенести модели Ollama')) && Boolean(Array.from(document.querySelectorAll('.storage-journal button')).find((button) => button.textContent?.includes('Вернуть данные в прежнюю папку')))"), "Completed storage migration journal did not show cleanup, rollback and Ollama retry actions.");
+  await waitFor("Boolean(document.querySelector('.storage-location-panel .storage-space'))");
+  check(await evaluate("(() => { const text = document.querySelector('.storage-location-panel .storage-space')?.textContent ?? ''; return text.includes('Свободно на диске данных') && text.includes('Свободно на диске программы') && text.includes('186,3') && text.includes('302,7'); })()"), "Storage location panel did not show free space for both the data and program disks.");
   await evaluate("Array.from(document.querySelectorAll('.storage-journal button')).find((button) => button.textContent?.includes('Вернуть данные в прежнюю папку'))?.click()");
   await waitFor("Boolean(document.querySelector('.storage-rollback-confirm'))");
   check(await evaluate("document.querySelector('.storage-rollback-confirm')?.textContent?.includes('D:/UAW')"), "Rollback confirmation did not mention the previous folder.");

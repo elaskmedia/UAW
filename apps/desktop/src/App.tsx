@@ -21,6 +21,8 @@ import { MusicStudio } from "./MusicStudio";
 import { VideoStudio } from "./VideoStudio";
 import { CadStudio } from "./CadStudio";
 import { LocalModelsPanel, useLocalModels } from "./LocalModels";
+import { DownloadRateLabel } from "./DownloadMetrics";
+import { StorageSpaceSummary } from "./StorageSpace";
 import { Workshop } from "./Workshop";
 import { playNotificationSound, type NotificationTone } from "./notifications";
 import { useDialogFocus } from "./useDialogFocus";
@@ -2952,6 +2954,7 @@ function App() {
                     <div><dt>{t("storage.manualLabel")}</dt><dd>{storageLocation.manual_root ?? t("storage.manualNone")}</dd></div>
                     {storageLocation.restart_required ? <div><dt>{t("storage.pendingLabel")}</dt><dd>{storageLocation.pending_root}</dd></div> : null}
                   </dl>
+                  <StorageSpaceSummary refreshKey={`${storageLocation.active_root}|${storageLocation.pending_root}`} />
                   {storageLocation.warning ? <p className="music-job-error" role="alert">{storageLocation.warning}</p> : null}
                   {storageLocation.source === "legacy" ? <p className="music-hint">{t("storage.legacyHint")}</p> : null}
                   {storageLocation.source === "environment" ? <p className="music-hint">{t("storage.envHint")}</p> : null}
@@ -3492,6 +3495,7 @@ function App() {
                 </div>
                 <span className="badge local">{t("imageModels.localBadge")}</span>
               </div>
+              <StorageSpaceSummary compact />
               <div className="provider-grid">
                 {(imageModelCatalog?.models ?? []).map((model) => {
                   const progress = imageModelProgress[model.id];
@@ -3507,7 +3511,7 @@ function App() {
                       {busy && progress ? (
                         <div className="install-progress" role="status" aria-live="polite">
                           <div className="install-bar"><span style={{ width: `${percent}%` }} /></div>
-                          <span className="muted">{progress.message} · {percent}%</span>
+                          <span className="muted">{progress.message} · {percent}% <DownloadRateLabel progress={{ downloaded: progress.downloaded_bytes, total: progress.total_bytes }} active={progress.phase === "download"} resetKey={model.id} /></span>
                         </div>
                       ) : progress && progress.phase === "paused" ? <p className="muted small">{progress.message}</p> : null}
                       <div className="card-actions">
