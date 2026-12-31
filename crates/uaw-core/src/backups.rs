@@ -2962,7 +2962,10 @@ mod tests {
         let preview = target.preview_import(&destination).unwrap();
         assert!(!preview.encrypted);
         assert!(preview.created_at_unix_ms.is_some());
-        assert_eq!(preview.app_version.as_deref(), Some("0.1.0"));
+        assert_eq!(
+            preview.app_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
         let imported = target
             .import_backup(
                 &destination,

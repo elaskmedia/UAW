@@ -9,7 +9,7 @@ export type SupportMethod = { id: string; title: string; details: string; hint?:
 export const APP_INFO = {
   name: "UAW",
   fullName: "Universal AI Workstation",
-  version: "0.1.0",
+  version: "1.0.0",
   tagline: "Персональная AI-студия для Windows",
   description:
     "UAW объединяет в одном окне чат с локальными и облачными моделями, работу с документами, инструменты, внешние движки и мониторинг нагрузки компьютера. Локальный режим работает без интернета. Облачный режим использует только тех провайдеров, которых подключили вы.",

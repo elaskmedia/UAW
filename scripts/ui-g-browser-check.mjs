@@ -167,7 +167,7 @@ const mockSource = `
     setLocation(value) { storageLocation = value; },
     setJournal(value) { storageMigrationJournal = value; },
   };
-  let appUpdateStatus = { schema_version: 1, current_version: "0.1.0", source_url: "https://github.com/elaskmedia/UAW/releases/latest/download/latest.json", checked_at_unix_ms: null, available_version: null, notes: null, last_error: null };
+  let appUpdateStatus = { schema_version: 1, current_version: "1.0.0", source_url: "https://github.com/elaskmedia/UAW/releases/latest/download/latest.json", checked_at_unix_ms: null, available_version: null, notes: null, last_error: null };
   const cad = {
     engines: [
       { id: "blender", name: "Blender", role: "Конвертация STL, OBJ и GLB в изолированном процессе", license: "GPL-3.0", required_version: "4.5.12", installed: true, compatible: true, version: "4.5.12", detail: "Blender 4.5.12 готов: конвертация выполняется в restricted-песочнице.", executable: "C:\\\\Users\\\\mock\\\\UAW\\\\engines\\\\blender\\\\blender.exe" },
@@ -675,7 +675,7 @@ try {
   await reload();
   await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.includes('Настройки'))?.click()");
   await waitFor("Boolean(document.querySelector('.update-panel .app-update-group'))");
-  check(await evaluate("Boolean(document.querySelector('.update-panel')?.textContent?.includes('Установленная версия: 0.1.0')) && Boolean(document.querySelector('.update-panel')?.textContent?.includes('Проверка ещё не выполнялась'))"), "P10 app update panel did not show the current version and idle state.");
+  check(await evaluate("Boolean(document.querySelector('.update-panel')?.textContent?.includes('Установленная версия: 1.0.0')) && Boolean(document.querySelector('.update-panel')?.textContent?.includes('Проверка ещё не выполнялась'))"), "P10 app update panel did not show the current version and idle state.");
   await evaluate("Array.from(document.querySelectorAll('.app-update-group button')).find((button) => button.textContent?.includes('Проверить приложение'))?.click()");
   await waitFor("Boolean(document.querySelector('.app-update-available'))");
   check(await evaluate("document.querySelector('.app-update-available')?.textContent?.includes('Доступна версия 0.2.0') && document.querySelector('.app-update-available')?.textContent?.includes('Подписанное обновление') && Boolean(Array.from(document.querySelectorAll('.app-update-available button')).find((button) => button.textContent?.includes('Скачать и установить')))"), "P10 app update panel did not render the available release, notes and install action.");

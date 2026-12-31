@@ -21,7 +21,7 @@ cargo test --workspace
 ./scripts/build-release.ps1
 ```
 
-Скрипт скачивает официальный переносимый Python 3.13.7, сверяет закреплённый SHA-256 и создаёт `UAW_0.1.0_x64-setup.exe` в `target/release/bundle/nsis`.
+Скрипт скачивает официальный переносимый Python 3.13.7, сверяет закреплённый SHA-256 и создаёт `UAW_<version>_x64-setup.exe` в `target/release/bundle/nsis`, где версия берётся из `apps/desktop/src-tauri/tauri.conf.json`.
 
 ## Правила изменений
 
