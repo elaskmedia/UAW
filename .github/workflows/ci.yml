@@ -51,3 +51,5 @@ jobs:
           cargo test --workspace --
           --skip restricted_process_runs_with_redirected_stdio
           --skip restricted_process_can_write_to_low_integrity_directory
+        env:
+          UAW_PYTHON_EXECUTABLE: ${{ env.pythonLocation }}\python.exe
