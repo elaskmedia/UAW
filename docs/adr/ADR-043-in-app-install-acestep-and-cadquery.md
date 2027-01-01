@@ -20,7 +20,7 @@
 
 Там же живут отменяемая проверка SHA-256 (`sha256_file_cancellable`), атомарная запись JSON-маркеров и запуск дочерних процессов (`pip`, `tar.exe`) с перехватом вывода, отменой и таймаутом. Отмена обозначается строкой `runtime-install-cancelled: operation was cancelled` (загрузчик каталога по-прежнему говорит `download cancelled`); интерфейс распознаёт оба варианта и показывает сообщение «Установка остановлена. Скачанное сохранено», а не ошибку.
 
-В Tauri добавлены команды `runtime_setup_status(kind)`, `runtime_setup_install(kind, operation_id)`, `runtime_setup_cancel(operation_id)` и `runtime_setup_remove(kind)`, событие `uaw://runtime-setup-progress` и отдельный реестр отмен `runtime_installs` (тип `OfflinePackRegistry` уже использует проверку идентификатора). Установка и удаление ACE-Step предварительно останавливают управляемый движок музыки. Работа идёт в `spawn_blocking`, UI не блокируется.
+В Tauri добавлены команды `runtime_setup_status(kind)`, `runtime_setup_install(kind, operation_id)`, `runtime_setup_cancel(operation_id)` и `runtime_setup_remove(kind)`, событие `uaw://runtime-setup-progress` и отдельный реестр отмен `runtime_installs` (тип `OperationRegistry`, прежде `OfflinePackRegistry`, уже использует проверку идентификатора). Установка и удаление ACE-Step предварительно останавливают управляемый движок музыки. Работа идёт в `spawn_blocking`, UI не блокируется.
 
 ### 2. ACE-Step 1.5
 

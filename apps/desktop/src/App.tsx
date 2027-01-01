@@ -245,19 +245,6 @@ type BackupTransferDialog =
 
 type BackupErrorKind = "cancelled" | "passwordRequired" | "passwordOrDamaged" | "invalidFile" | "unsupported" | "destination" | null;
 
-type OfflinePackCandidate = { id: string; name: string; version: string; variant: string; size_bytes: number; skipped_count: number };
-type OfflinePackProgressStage = "scanning" | "packing" | "extracting" | "activating" | "finishing";
-type OfflinePackProgress = { operation_id: string; stage: OfflinePackProgressStage; completed_bytes: number; total_bytes: number; component_id: string | null };
-type OfflinePackExportResult = { path: string; file_name: string; size_bytes: number; sha256: string; skipped_count: number };
-type OfflinePackPreviewComponent = { id: string; name: string; version: string; variant: string; size_bytes: number; installed: boolean; installed_version: string | null; installed_integrity: string };
-type OfflinePackPreviewModel = { id: string; name: string; file_name: string; size_bytes: number; installed: boolean; integrity: string };
-type OfflinePackPreview = { size_bytes: number; unpacked_size_bytes: number; created_at_unix_ms: number; app_version: string; components: OfflinePackPreviewComponent[]; models: OfflinePackPreviewModel[]; skipped_count: number };
-type OfflinePackInstallResult = { components: Array<{ id: string; name: string; version: string; variant: string; size_bytes: number; path: string; executable: string | null }>; models: Array<{ id: string; name: string; file_name: string; size_bytes: number; path: string }>; unpacked_size_bytes: number };
-type OfflinePackDialog =
-  | { kind: "export"; candidates: OfflinePackCandidate[]; selected: string[] }
-  | { kind: "import"; source: string; file_name: string; preview: OfflinePackPreview };
-type OfflinePackErrorKind = "cancelled" | "invalid" | "unsupported" | "integrity" | "destination" | "untracked" | null;
-
 type SetupPlanItem = { id: string; name: string; kind: string; variant: string | null; version: string; size_bytes: number; installed: boolean; integrity: string; action: string; reason: string };
 type SetupPlan = { schema_version: string; profile: HardwareProfile; items: SetupPlanItem[]; estimated_download_bytes: number; all_ready: boolean; warnings: string[] };
 type SetupProgress = { operation_id: string; item_id: string; phase: string; downloaded_bytes: number; total_bytes: number | null; message: string };
@@ -270,7 +257,6 @@ type ImageModelView = {
 type ImageModelCatalogView = { schema_version: string; recommended_id: string; models: ImageModelView[] };
 type ImageModelDownloadProgress = { model_id: string; phase: string; downloaded_bytes: number; total_bytes: number; message: string };
 type ImageModelDownloadResult = { model_id: string; file_name: string; path: string; size_bytes: number; sha256: string; already_installed: boolean };
-type DistributionVerification = { manifest: { app_version: string; profile: string }; root: string; verified_files: number; verified_bytes: number };
 
 function classifyBackupError(reason: unknown): BackupErrorKind {
   const value = String(reason);
@@ -287,18 +273,7 @@ function createBackupOperationId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function classifyOfflinePackError(reason: unknown): OfflinePackErrorKind {
-  const value = String(reason);
-  if (value.startsWith("offline-pack-cancelled:")) return "cancelled";
-  if (value.startsWith("offline-pack-invalid:")) return "invalid";
-  if (value.startsWith("offline-pack-unsupported:")) return "unsupported";
-  if (value.startsWith("offline-pack-integrity:")) return "integrity";
-  if (value.startsWith("offline-pack-destination-error:")) return "destination";
-  if (value.startsWith("offline-pack-component-untracked:")) return "untracked";
-  return null;
-}
-
-function createOfflinePackOperationId() {
+function createOperationId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
@@ -360,21 +335,6 @@ function App() {
   const backupPercent = (progress: BackupTransferProgress | null) => {
     if (!progress || progress.stage === "preparing" || progress.total_bytes <= 0) return 0;
     if (progress.stage === "finishing") return 100;
-    return Math.max(0, Math.min(100, Math.round((progress.completed_bytes / progress.total_bytes) * 100)));
-  };
-  const offlinePackErrorText = (reason: unknown) => {
-    const kind = classifyOfflinePackError(reason);
-    if (kind === "invalid") return t("offlinePack.errorInvalid");
-    if (kind === "unsupported") return t("offlinePack.errorUnsupported");
-    if (kind === "integrity") return t("offlinePack.errorIntegrity");
-    if (kind === "destination") return t("offlinePack.errorDestination");
-    if (kind === "untracked") return t("offlinePack.errorUntracked");
-    return `${t("offlinePack.error")} ${String(reason)}`;
-  };
-  const offlinePackPercent = (progress: OfflinePackProgress | null) => {
-    if (!progress) return 0;
-    if (progress.stage === "finishing" || progress.stage === "activating") return 100;
-    if (progress.total_bytes <= 0) return 0;
     return Math.max(0, Math.min(100, Math.round((progress.completed_bytes / progress.total_bytes) * 100)));
   };
   const gibibytes = (bytes: number | null) => bytes === null ? t("common.unavailable") : `${(bytes / 1024 / 1024 / 1024).toFixed(1)} ${t("unit.gib")}`;
@@ -531,11 +491,6 @@ function App() {
   const [backupDialogError, setBackupDialogError] = useState<string | null>(null);
   const [backupProgress, setBackupProgress] = useState<BackupTransferProgress | null>(null);
   const [backupCancelRequested, setBackupCancelRequested] = useState(false);
-  const [offlinePackDialog, setOfflinePackDialog] = useState<OfflinePackDialog | null>(null);
-  const [offlinePackError, setOfflinePackError] = useState<string | null>(null);
-  const [offlinePackProgress, setOfflinePackProgress] = useState<OfflinePackProgress | null>(null);
-  const [offlinePackCancelRequested, setOfflinePackCancelRequested] = useState(false);
-  const [distributionCheck, setDistributionCheck] = useState<DistributionVerification | null>(null);
   const [cloudPreset, setCloudPreset] = useState("openai");
   const [cloudKey, setCloudKey] = useState("");
   const [cloudModel, setCloudModel] = useState("");
@@ -543,14 +498,12 @@ function App() {
   const [splashPhase, setSplashPhase] = useState<SplashPhase>("visible");
   const selectedIdRef = useRef<number | null>(null);
   const backupOperationRef = useRef<string | null>(null);
-  const offlinePackOperationRef = useRef<string | null>(null);
   const imageModelOperationRef = useRef<string | null>(null);
   const tasksRef = useRef<AgentTask[]>([]);
   const toastIdRef = useRef(0);
   const tRef = useRef(t);
   const overlayRef = useRef<HTMLDivElement>(null);
   const backupDialogRef = useRef<HTMLDivElement>(null);
-  const offlinePackDialogRef = useRef<HTMLDivElement>(null);
   const queueAnchorRef = useRef<HTMLDivElement>(null);
   const queueTriggerRef = useRef<HTMLButtonElement>(null);
 
@@ -561,7 +514,6 @@ function App() {
 
   useDialogFocus(overlay === "support" || overlay === "about", closeOverlay, overlayRef);
   useDialogFocus(backupDialog !== null, closeBackupDialog, backupDialogRef);
-  useDialogFocus(offlinePackDialog !== null, closeOfflinePackDialog, offlinePackDialogRef);
 
   useEffect(() => {
     tRef.current = t;
@@ -813,23 +765,6 @@ function App() {
   }, []);
 
   useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listen<OfflinePackProgress>("uaw://offline-pack-progress", (event) => {
-      if (!disposed && event.payload.operation_id === offlinePackOperationRef.current) {
-        setOfflinePackProgress(event.payload);
-      }
-    }).then((stop) => {
-      if (disposed) stop();
-      else unlisten = stop;
-    }).catch(() => undefined);
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, []);
-
-  useEffect(() => {
     if (!backupDialog) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && backupOperationRef.current === null) {
@@ -841,19 +776,6 @@ function App() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [backupDialog]);
-
-  useEffect(() => {
-    if (!offlinePackDialog) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && offlinePackOperationRef.current === null) {
-        setOfflinePackDialog(null);
-        setOfflinePackError(null);
-        setOfflinePackProgress(null);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [offlinePackDialog]);
 
   useEffect(() => {
     if (view === "settings") {
@@ -924,196 +846,6 @@ function App() {
       setBackups(ensureArray<BackupSummary>(await invoke("backup_list")));
     } catch (reason) {
       if (reportError) setError(String(reason));
-    }
-  }
-
-  async function openOfflinePackExport() {
-    if (busyAction !== null || offlinePackOperationRef.current !== null) return;
-    setError(null);
-    setNotice(null);
-    setOfflinePackError(null);
-    setOfflinePackProgress(null);
-    setOfflinePackCancelRequested(false);
-    setBusyAction("offline-pack-scan");
-    try {
-      const candidates = ensureArray<OfflinePackCandidate>(await invoke("offline_pack_candidates"));
-      setOfflinePackDialog({
-        kind: "export",
-        candidates,
-        selected: candidates.map((item) => item.id),
-      });
-    } catch (reason) {
-      setError(offlinePackErrorText(reason));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  async function chooseOfflinePackImport() {
-    if (busyAction !== null || offlinePackOperationRef.current !== null) return;
-    setError(null);
-    setNotice(null);
-    setOfflinePackError(null);
-    setOfflinePackProgress(null);
-    setBusyAction("offline-pack-preview");
-    try {
-      const selected = await open({
-        title: t("offlinePack.importTitle"),
-        multiple: false,
-        directory: false,
-        filters: [{ name: t("offlinePack.fileFilter"), extensions: ["uawpack"] }],
-      });
-      if (typeof selected !== "string") return;
-      const preview = await invoke<OfflinePackPreview>("offline_pack_preview", { source: selected });
-      const fileName = selected.split(/[\\/]/).pop() ?? selected;
-      setOfflinePackDialog({ kind: "import", source: selected, file_name: fileName, preview });
-    } catch (reason) {
-      setError(offlinePackErrorText(reason));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  async function verifyOfflineDistribution() {
-    if (busyAction !== null) return;
-    setError(null); setNotice(null); setDistributionCheck(null);
-    try {
-      const selected = await open({ title: t("offlinePack.verifyTitle"), multiple: false, directory: true });
-      if (typeof selected !== "string") return;
-      setBusyAction("distribution-verify");
-      const result = await invoke<DistributionVerification>("p10_verify_distribution", { directory: selected });
-      setDistributionCheck(result);
-      setNotice(t("offlinePack.verified", { version: result.manifest.app_version, count: result.verified_files }));
-      notify("success", t("offlinePack.verifiedTitle"), result.manifest.profile);
-    } catch (reason) {
-      setError(`${t("offlinePack.verifyFailed")} ${String(reason)}`);
-      notify("error", t("offlinePack.verifyFailedTitle"), String(reason));
-    } finally { setBusyAction(null); }
-  }
-
-  function closeOfflinePackDialog() {
-    if (offlinePackOperationRef.current !== null) return;
-    setOfflinePackDialog(null);
-    setOfflinePackError(null);
-    setOfflinePackProgress(null);
-    setOfflinePackCancelRequested(false);
-  }
-
-  async function cancelOfflinePackOperation() {
-    const operationId = offlinePackOperationRef.current;
-    if (!operationId || offlinePackCancelRequested) return;
-    setOfflinePackCancelRequested(true);
-    try {
-      const accepted = await invoke<boolean>("offline_pack_cancel", { operationId });
-      if (!accepted) setOfflinePackCancelRequested(false);
-    } catch {
-      setOfflinePackCancelRequested(false);
-    }
-  }
-
-  async function submitOfflinePackDialog() {
-    const dialog = offlinePackDialog;
-    if (!dialog || offlinePackOperationRef.current !== null) return;
-    setOfflinePackError(null);
-
-    if (dialog.kind === "export") {
-      if (dialog.selected.length === 0) {
-        setOfflinePackError(t("offlinePack.selectRequired"));
-        return;
-      }
-      let destination: string | null;
-      try {
-        const stamp = new Date().toISOString().slice(0, 10);
-        destination = await save({
-          title: t("offlinePack.exportTitle"),
-          defaultPath: `uaw-components-${stamp}.uawpack`,
-          filters: [{ name: t("offlinePack.fileFilter"), extensions: ["uawpack"] }],
-        });
-      } catch (reason) {
-        setOfflinePackError(String(reason));
-        return;
-      }
-      if (!destination) return;
-
-      const operationId = createOfflinePackOperationId();
-      offlinePackOperationRef.current = operationId;
-      setBusyAction("offline-pack-export");
-      setOfflinePackCancelRequested(false);
-      setOfflinePackProgress({
-        operation_id: operationId,
-        stage: "scanning",
-        completed_bytes: 0,
-        total_bytes: 0,
-        component_id: null,
-      });
-      try {
-        const result = await invoke<OfflinePackExportResult>("offline_pack_export", {
-          componentIds: dialog.selected,
-          destination,
-          operationId,
-        });
-        setOfflinePackDialog(null);
-        setOfflinePackProgress(null);
-        const text = t("offlinePack.exportedText", { file: result.file_name, size: formatBackupSize(result.size_bytes) });
-        setNotice(text);
-        notify("success", t("offlinePack.exportedTitle"), result.file_name);
-      } catch (reason) {
-        if (classifyOfflinePackError(reason) === "cancelled") {
-          setOfflinePackDialog(null);
-          setOfflinePackProgress(null);
-          setNotice(t("offlinePack.cancelledText"));
-        } else {
-          setOfflinePackError(offlinePackErrorText(reason));
-        }
-      } finally {
-        offlinePackOperationRef.current = null;
-        setBusyAction(null);
-        setOfflinePackCancelRequested(false);
-      }
-      return;
-    }
-
-    const operationId = createOfflinePackOperationId();
-    offlinePackOperationRef.current = operationId;
-    setBusyAction("offline-pack-install");
-    setOfflinePackCancelRequested(false);
-    setOfflinePackProgress({
-      operation_id: operationId,
-      stage: "extracting",
-      completed_bytes: 0,
-      total_bytes: dialog.preview.unpacked_size_bytes,
-      component_id: null,
-    });
-    try {
-      const result = await invoke<OfflinePackInstallResult>("offline_pack_install", {
-        source: dialog.source,
-        operationId,
-      });
-      setOfflinePackDialog(null);
-      setOfflinePackProgress(null);
-      await refreshEngineState(false, true);
-      try {
-        const states = await invoke<ComponentState[]>("p5_component_states");
-        setComponentStates(ensureArray<ComponentState>(states));
-      } catch {
-        // The installed component state will refresh on the next page update.
-      }
-      const text = t("offlinePack.installedText", { count: result.components.length });
-      setNotice(text);
-      notify("success", t("offlinePack.installedTitle"), text);
-    } catch (reason) {
-      if (classifyOfflinePackError(reason) === "cancelled") {
-        setOfflinePackDialog(null);
-        setOfflinePackProgress(null);
-        setNotice(t("offlinePack.cancelledText"));
-      } else {
-        setOfflinePackError(offlinePackErrorText(reason));
-        await refreshEngineState(false, false);
-      }
-    } finally {
-      offlinePackOperationRef.current = null;
-      setBusyAction(null);
-      setOfflinePackCancelRequested(false);
     }
   }
 
@@ -2146,7 +1878,7 @@ function App() {
       setError(t("setup.noProfile"));
       return;
     }
-    const operationId = createOfflinePackOperationId();
+    const operationId = createOperationId();
     setBusyAction("setup-run"); setError(null); setNotice(null); setSetupProgress(null);
     try {
       const plan = await invoke<SetupPlan>("p4_setup_run_base", { profile, operationId });
@@ -2170,7 +1902,7 @@ function App() {
 
   async function downloadImageModel(model: ImageModelView) {
     if (imageModelOperationRef.current !== null) return;
-    const operationId = createOfflinePackOperationId();
+    const operationId = createOperationId();
     imageModelOperationRef.current = operationId;
     setImageModelBusy(model.id); setImageModelCancelRequested(false); setError(null);
     try {
@@ -3459,10 +3191,10 @@ function App() {
                 <>
                   <div className="setup-plan-list" role="list">
                     {setupPlan.items.map((item) => (
-                      <div className="offline-pack-row review" role="listitem" key={item.id}>
-                        <span className="offline-pack-row-main"><strong>{item.name}</strong><small>{item.reason}{item.variant ? ` · ${item.variant}` : ""}</small></span>
+                      <div className="setup-plan-row" role="listitem" key={item.id}>
+                        <span className="setup-plan-row-main"><strong>{item.name}</strong><small>{item.reason}{item.variant ? ` · ${item.variant}` : ""}</small></span>
                         <span className={`badge ${item.installed ? "local" : item.integrity === "damaged" ? "warning" : ""}`}>{item.installed ? t("common.installed") : item.action === "repair" ? t("setup.repair") : item.action === "update" ? t("setup.update") : t("common.notInstalled")}</span>
-                        <span className="offline-pack-row-size">{item.size_bytes > 0 ? formatSize(item.size_bytes) : "—"}</span>
+                        <span className="setup-plan-row-size">{item.size_bytes > 0 ? formatSize(item.size_bytes) : "—"}</span>
                       </div>
                     ))}
                   </div>
@@ -3596,27 +3328,6 @@ function App() {
                 <RuntimeSetupCard kind="acestep" />
                 <RuntimeSetupCard kind="cadquery" />
               </div>
-            </div>
-            <div className="panel offline-pack-entry">
-              <div className="section-heading">
-                <div>
-                  <h2>{t("offlinePack.title")}</h2>
-                  <p>{t("offlinePack.subtitle")}</p>
-                </div>
-                <div className="offline-pack-entry-actions">
-                  <button className="secondary" onClick={() => void openOfflinePackExport()} disabled={busyAction !== null}>
-                    <Icon name="export" size={16} />{busyAction === "offline-pack-scan" ? t("offlinePack.scanning") : t("offlinePack.export")}
-                  </button>
-                  <button className="secondary" onClick={() => void chooseOfflinePackImport()} disabled={busyAction !== null}>
-                    <Icon name="import" size={16} />{busyAction === "offline-pack-preview" ? t("offlinePack.preparingImport") : t("offlinePack.import")}
-                  </button>
-                  <button className="secondary" onClick={() => void verifyOfflineDistribution()} disabled={busyAction !== null}>
-                    <Icon name="lock" size={16} />{busyAction === "distribution-verify" ? t("offlinePack.verifying") : t("offlinePack.verify")}
-                  </button>
-                </div>
-              </div>
-              <p className="muted small">{t("offlinePack.hintWithModels")}</p>
-              {distributionCheck ? <p className="muted small">{t("offlinePack.verified", { version: distributionCheck.manifest.app_version, count: distributionCheck.verified_files })}</p> : null}
             </div>
             {hardware ? (
               <div className="panel">
@@ -3854,140 +3565,6 @@ function App() {
                     <button className="secondary" type="button" onClick={closeBackupDialog}>{t("common.cancel")}</button>
                     <button className="primary" type="button" onClick={() => void submitBackupDialog()}>
                       {isExport ? t("backup.saveFile") : t("backup.import")}
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-        );
-      })() : null}
-
-      {offlinePackDialog ? (() => {
-        const transferring = busyAction === "offline-pack-export" || busyAction === "offline-pack-install";
-        const isExport = offlinePackDialog.kind === "export";
-        const progress = offlinePackPercent(offlinePackProgress);
-        const selectedCount = offlinePackDialog.kind === "export"
-          ? offlinePackDialog.selected.length
-          : offlinePackDialog.preview.components.length + (offlinePackDialog.preview.models?.length ?? 0);
-        return (
-          <div className="modal-backdrop glass-scrim" role="presentation" onClick={closeOfflinePackDialog}>
-            <div ref={offlinePackDialogRef} className="modal backup-transfer-modal offline-pack-modal" role="dialog" aria-modal="true" aria-labelledby="offline-pack-title" tabIndex={-1} onClick={(event) => event.stopPropagation()}>
-              <button className="icon-button modal-close" aria-label={t("common.close")} disabled={transferring} onClick={closeOfflinePackDialog}>×</button>
-              <div className="backup-transfer-heading">
-                <span className="backup-transfer-icon" aria-hidden="true"><Icon name={isExport ? "export" : "import"} size={21} /></span>
-                <div>
-                  <h2 id="offline-pack-title">{t(isExport ? "offlinePack.exportTitle" : "offlinePack.importTitle")}</h2>
-                  <p>{t(isExport ? "offlinePack.exportText" : "offlinePack.importNote")}</p>
-                </div>
-              </div>
-
-              {offlinePackDialog.kind === "export" ? (
-                offlinePackDialog.candidates.length === 0 ? (
-                  <div className="offline-pack-empty">
-                    <Icon name="info" size={19} />
-                    <span>{t("offlinePack.noneAvailable")}</span>
-                  </div>
-                ) : (
-                  <div className="offline-pack-list" role="group" aria-label={t("offlinePack.componentsTitle")}>
-                    {offlinePackDialog.candidates.map((candidate) => {
-                      const component = componentCatalog.find((item) => item.id === candidate.id);
-                      const variantLabel = component?.variants.find((item) => item.id === candidate.variant)?.label ?? candidate.variant;
-                      const checked = offlinePackDialog.selected.includes(candidate.id);
-                      return (
-                        <label className={`offline-pack-row ${checked ? "selected" : ""}`} key={candidate.id}>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={transferring}
-                            onChange={(event) => setOfflinePackDialog({
-                              ...offlinePackDialog,
-                              selected: event.target.checked
-                                ? [...offlinePackDialog.selected, candidate.id]
-                                : offlinePackDialog.selected.filter((id) => id !== candidate.id),
-                            })}
-                          />
-                          <span className="offline-pack-row-main"><strong>{candidate.name}</strong><small>{candidate.version} · {variantLabel}</small></span>
-                          <span className="offline-pack-row-size">{formatBackupSize(candidate.size_bytes)}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                )
-              ) : (
-                <>
-                  <div className="backup-transfer-file">
-                    <span className="backup-transfer-file-icon" aria-hidden="true"><Icon name="import" size={18} /></span>
-                    <div><strong title={offlinePackDialog.file_name}>{offlinePackDialog.file_name}</strong><span>{formatBackupSize(offlinePackDialog.preview.size_bytes)} · {formatBackupSize(offlinePackDialog.preview.unpacked_size_bytes)}</span></div>
-                    <span className="badge warning">{t("offlinePack.unsignedBadge")}</span>
-                  </div>
-                  <p className="offline-pack-meta">{t("offlinePack.created", { date: formatBackupDate(offlinePackDialog.preview.created_at_unix_ms), version: offlinePackDialog.preview.app_version })}</p>
-                  <div className="offline-pack-list" role="list" aria-label={t("offlinePack.componentsTitle")}>
-                    {offlinePackDialog.preview.components.map((component) => {
-                      const status = !component.installed
-                        ? t("common.notInstalled")
-                        : component.installed_integrity === "damaged"
-                          ? t("setup.damaged")
-                          : t("offlinePack.replaces", { version: component.installed_version ?? "" });
-                      return (
-                        <div className="offline-pack-row review" role="listitem" key={component.id}>
-                          <span className="offline-pack-row-main"><strong>{component.name}</strong><small>{component.version} · {component.variant}</small></span>
-                          <span className={`badge ${component.installed && component.installed_integrity === "ok" ? "local" : component.installed ? "warning" : ""}`}>{status}</span>
-                          <span className="offline-pack-row-size">{formatBackupSize(component.size_bytes)}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  {offlinePackDialog.preview.models?.length ? (
-                    <div className="offline-pack-list" role="list" aria-label={t("offlinePack.modelsTitle")}>
-                      {offlinePackDialog.preview.models.map((model) => (
-                        <div className="offline-pack-row review" role="listitem" key={model.id}>
-                          <span className="offline-pack-row-main"><strong>{model.name}</strong><small>{model.file_name}</small></span>
-                          <span className={`badge ${model.installed ? "local" : ""}`}>{model.installed ? t("common.installed") : t("common.notInstalled")}</span>
-                          <span className="offline-pack-row-size">{formatBackupSize(model.size_bytes)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                </>
-              )}
-
-              <div className="offline-pack-warning">
-                <Icon name="lock" size={16} />
-                <span>{t(isExport ? "offlinePack.excluded" : "offlinePack.unsignedWarning")}</span>
-              </div>
-              {isExport && offlinePackDialog.candidates.some((item) => item.skipped_count > 0) ? (
-                <p className="offline-pack-meta">{t("offlinePack.excludedNote")}</p>
-              ) : null}
-              {!isExport && offlinePackDialog.preview.skipped_count > 0 ? (
-                <p className="offline-pack-meta">{t("offlinePack.skippedCount", { count: offlinePackDialog.preview.skipped_count })}</p>
-              ) : null}
-
-              {offlinePackError ? <p className="backup-inline-error" role="alert">{offlinePackError}</p> : null}
-
-              {transferring ? (
-                <div className="backup-progress" role="status" aria-live="polite">
-                  <div className="backup-progress-head"><span>{t(`offlinePack.stage.${offlinePackProgress?.stage ?? "scanning"}`)}</span><strong>{progress}%</strong></div>
-                  <div className="backup-progress-track" aria-hidden="true"><span style={{ width: `${progress}%` }} /></div>
-                  <small>{t("offlinePack.keepOpen")}</small>
-                </div>
-              ) : null}
-
-              <div className="form-actions backup-transfer-actions">
-                {transferring ? (
-                  <button className="secondary" type="button" disabled={offlinePackCancelRequested} onClick={() => void cancelOfflinePackOperation()}>
-                    {offlinePackCancelRequested ? t("offlinePack.cancelling") : t("offlinePack.cancelOperation")}
-                  </button>
-                ) : (
-                  <>
-                    <button className="secondary" type="button" onClick={closeOfflinePackDialog}>{t("common.cancel")}</button>
-                    <button
-                      className="primary"
-                      type="button"
-                      disabled={(isExport && offlinePackDialog.kind === "export" && offlinePackDialog.selected.length === 0)}
-                      onClick={() => void submitOfflinePackDialog()}
-                    >
-                      {isExport ? t("offlinePack.savePack", { count: selectedCount }) : t("offlinePack.installPack", { count: selectedCount })}
                     </button>
                   </>
                 )}

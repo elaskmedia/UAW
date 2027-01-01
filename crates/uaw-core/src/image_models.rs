@@ -491,42 +491,6 @@ where
     })
 }
 
-/// Активирует уже распакованный и проверенный офлайн-пакетом файл модели.
-/// Хеш и размер повторно сверяются с закреплённым каталогом.
-pub fn install_verified_model_file(
-    storage_root: &Path,
-    model_id: &str,
-    staged_path: &Path,
-    actual_sha256: &str,
-) -> Result<ImageModelDownloadResult, String> {
-    let model = find_model(model_id)?;
-    let metadata = fs::metadata(staged_path)
-        .map_err(|error| format!("image-model-integrity: cannot inspect model: {error}"))?;
-    if metadata.len() != model.size_bytes || !actual_sha256.eq_ignore_ascii_case(model.sha256) {
-        return Err("image-model-integrity: model does not match the verified catalog".to_owned());
-    }
-    let models_dir = model_directory(storage_root);
-    fs::create_dir_all(&models_dir).map_err(|error| {
-        format!("image-model-destination: cannot create model directory: {error}")
-    })?;
-    let final_path = model_path(storage_root, model);
-    if final_path.exists() {
-        fs::remove_file(&final_path)
-            .map_err(|error| format!("image-model-destination: cannot replace model: {error}"))?;
-    }
-    fs::rename(staged_path, &final_path)
-        .map_err(|error| format!("image-model-destination: cannot install model: {error}"))?;
-    write_marker(storage_root, model)?;
-    Ok(ImageModelDownloadResult {
-        model_id: model.id.to_owned(),
-        file_name: model.file_name.to_owned(),
-        path: final_path.to_string_lossy().to_string(),
-        size_bytes: model.size_bytes,
-        sha256: model.sha256.to_owned(),
-        already_installed: false,
-    })
-}
-
 /// Собирает стандартный workflow ComfyUI. Все пользовательские значения
 /// проверяются до подстановки, а имя checkpoint берётся только из каталога.
 pub fn build_workflow(

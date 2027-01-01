@@ -51,15 +51,6 @@ const ru = {
   "imageModels.generating": "Добавляем в очередь…",
   "imageModels.savedFiles": "Сохранено файлов: {count}",
   "imageModels.downloadHint": "Скачайте совместимую модель выше, чтобы открыть простую форму генерации.",
-  "offlinePack.modelsTitle": "Модели изображений",
-  "offlinePack.hintWithModels": "Пакет переносит выбранные исправные движки и все проверенные модели изображений. Импорт сверит SHA-256 каждого файла до активации.",
-  "offlinePack.verifyTitle": "Выберите папку подписанного офлайн-комплекта",
-  "offlinePack.verify": "Проверить комплект",
-  "offlinePack.verifying": "Проверяем подпись…",
-  "offlinePack.verified": "Подпись и файлы подтверждены: UAW {version}, файлов — {count}.",
-  "offlinePack.verifiedTitle": "Офлайн-комплект подтверждён",
-  "offlinePack.verifyFailed": "Комплект не прошёл проверку:",
-  "offlinePack.verifyFailedTitle": "Проверка комплекта не пройдена",
 };
 const en = {
   "setup.autoTitle": "Base profile in one run",
@@ -106,15 +97,6 @@ const en = {
   "imageModels.generating": "Adding to queue…",
   "imageModels.savedFiles": "Files saved: {count}",
   "imageModels.downloadHint": "Download a compatible model above to open the simple generation form.",
-  "offlinePack.modelsTitle": "Image models",
-  "offlinePack.hintWithModels": "The package carries selected healthy engines and every verified image model. Import checks each file's SHA-256 before activation.",
-  "offlinePack.verifyTitle": "Select the signed offline bundle folder",
-  "offlinePack.verify": "Verify bundle",
-  "offlinePack.verifying": "Verifying signature…",
-  "offlinePack.verified": "Signature and files confirmed: UAW {version}, {count} files.",
-  "offlinePack.verifiedTitle": "Offline bundle verified",
-  "offlinePack.verifyFailed": "Bundle verification failed:",
-  "offlinePack.verifyFailedTitle": "Bundle verification failed",
 };
 
 const locales = ["ru", "en", "zh", "hi", "es", "fr", "ar", "pt", "bn", "ur"];

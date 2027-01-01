@@ -1,6 +1,6 @@
 # ADR-039. Обновления приложения UAW и подписанный выпуск для Windows
 
-- **Статус:** принято; дополняет [ADR-026](ADR-026-user-data-backup-and-restore.md), [ADR-027](ADR-027-portable-encrypted-backups.md), [ADR-028](ADR-028-resumable-component-installations.md), [ADR-032](ADR-032-signed-catalog-and-update-checks.md) и [ADR-033](ADR-033-setup-center-images-and-offline-distribution.md)
+- **Статус:** принято; дополняет [ADR-026](ADR-026-user-data-backup-and-restore.md), [ADR-027](ADR-027-portable-encrypted-backups.md), [ADR-028](ADR-028-resumable-component-installations.md), [ADR-032](ADR-032-signed-catalog-and-update-checks.md) и [ADR-033](ADR-033-setup-center-images-and-offline-distribution.md). Офлайн-комплект и `scripts/build-offline-release.ps1` удалены [ADR-044](ADR-044-remove-offline-pack.md); обновление приложения действует.
 - **Дата:** 30 декабря 2026 года
 - **Область:** доставка обновлений самого приложения, release-конвейер, ключи подписи и матрица совместимости
 

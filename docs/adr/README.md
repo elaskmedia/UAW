@@ -5,7 +5,7 @@
 - [ADR-003](ADR-003-python-orchestrator.md) — отдельная Python-служба Orchestrator.
 - [ADR-004](ADR-004-explicit-cloud-local-modes.md) — явные режимы Cloud и Local без скрытого fallback.
 - [ADR-005](ADR-005-separate-user-data-root.md) — отдельное хранилище моделей и пользовательских данных.
-- [ADR-006](ADR-006-online-offline-packages.md) — онлайн-установщик и автономные пакеты.
+- [ADR-006](ADR-006-online-offline-packages.md) — онлайн-установщик и автономные пакеты; часть об Offline Pack отменена ADR-044.
 - [ADR-007](ADR-007-rust-python-ipc.md) — JSON-RPC 2.0 поверх stdin/stdout как основной транспорт Rust Core ↔ Python Orchestrator.
 - [ADR-008](ADR-008-infrastructure-only-p0.md) — P0 является исключительно инфраструктурным этапом без пользовательских AI-функций.
 - [ADR-009](ADR-009-trust-and-process-boundaries.md) — граница доверия и управление деревом дочерних процессов.
@@ -28,18 +28,19 @@
 - [ADR-026](ADR-026-user-data-backup-and-restore.md) — проверяемые резервные копии без секретов, отложенное восстановление и автоматический откат.
 - [ADR-027](ADR-027-portable-encrypted-backups.md) — экспорт и импорт `.uawbackup` через системный проводник, Argon2id и AES-256-GCM, прогресс и отмена.
 - [ADR-028](ADR-028-resumable-component-installations.md) — возобновляемая загрузка внешних компонентов, журнал безопасной активации, восстановление и откат.
-- [ADR-029](ADR-029-offline-component-packages.md) — перенос установленных компонентов в `.uawpack`, проверка файлов до активации, отмена и ограничения неподписанного пакета.
+- [ADR-029](ADR-029-offline-component-packages.md) — **отменено ADR-044**: перенос установленных компонентов в `.uawpack` удалён из продукта.
 - [ADR-030](ADR-030-stage-three-stability.md) — фоновое восстановление задач, версии документов, сохраняемая очередь ComfyUI, график GPU и ограниченная автоочистка.
 - [ADR-031](ADR-031-real-first-run-verification.md) — готовность Ollama по HTTP API, запуск через CLI, повторы загрузки модели, проверка свободного места и реальные smoke-тесты.
 - [ADR-032](ADR-032-signed-catalog-and-update-checks.md) — подписанный каталог ECDSA P-256, канонический JSON, защита от отката, фоновая проверка и ручная установка обновлений.
-- [ADR-033](ADR-033-setup-center-images-and-offline-distribution.md) — базовый профиль Setup Center, локальные модели изображений и подписанный офлайн-комплект.
+- [ADR-033](ADR-033-setup-center-images-and-offline-distribution.md) — базовый профиль Setup Center и локальные модели изображений; подписанный офлайн-комплект удалён ADR-044.
 - [ADR-034](ADR-034-pc-control-adapters-and-policy.md) — P6: Playwright и Windows UI Automation, allowlist, подтверждения, журнал и проверка результата.
 - [ADR-035](ADR-035-local-music-acestep.md) — P7: локальная музыка ACE-Step 1.5, multipart-исходники, очередь, провенанс и проверенный экспорт FFmpeg.
 - [ADR-036](ADR-036-local-video-wan22.md) — P8: локальное видео Wan2.2 TI2V-5B в нативном workflow ComfyUI, сохраняемая очередь, провенанс и проверенный экспорт MP4 через FFmpeg.
 - [ADR-037](ADR-037-local-3d-cad-cadquery-blender-freecad.md) — P9: локальные 3D/CAD-задания, шаблоны CadQuery, конвертация Blender и экспорт FreeCADCmd в restricted sandbox, проверка геометрии trimesh до публикации, очередь и артефакты.
 - [ADR-038](ADR-038-portable-data-location-and-settings.md) — расположение данных по умолчанию рядом с программой UAW, ручной выбор папки в настройках с применением после перезапуска, сохранение прежней папки `%LOCALAPPDATA%\UAW` до переноса данных.
-- [ADR-039](ADR-039-application-updates-and-distribution.md) — подписанные обновления приложения через Tauri updater, статический `latest.json`, release-конвейер GitHub Actions и матрица совместимости форматов.
+- [ADR-039](ADR-039-application-updates-and-distribution.md) — подписанные обновления приложения через Tauri updater, статический `latest.json`, release-конвейер GitHub Actions и матрица совместимости форматов; офлайн-комплект удалён ADR-044.
 - [ADR-040](ADR-040-local-user-models.md) — реестр своих уже скачанных моделей, папки и профили движков, проверка форматов, провенанс, скрытие и импорт GGUF в Ollama.
 - [ADR-041](ADR-041-data-migration-and-cleanup.md) — перенос корня данных с проверкой SHA-256, журналом и откатом, перенос моделей Ollama и инвентаризация лишних файлов.
 - [ADR-042](ADR-042-windows-1-0-limits.md) — окончательные ограничения Windows 11 1.0 по открытым пунктам этапа 3.
 - [ADR-043](ADR-043-in-app-install-acestep-and-cadquery.md) — установка ACE-Step 1.5 с весами и среды CadQuery/trimesh из интерфейса UAW, снимает ограничения ADR-042 на ручную подготовку.
+- [ADR-044](ADR-044-remove-offline-pack.md) — удаление офлайн-пакета (`.uawpack`) и офлайн-комплекта из продукта; отменяет ADR-029.
