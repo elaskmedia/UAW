@@ -7,12 +7,16 @@ use tempfile::tempdir;
 use uaw_core::process::{ManagedProcess, ProcessSpec, SandboxPolicy};
 
 fn python() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(".venv/Scripts/python.exe")
+    std::env::var_os("UAW_PYTHON_EXECUTABLE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join(".venv/Scripts/python.exe")
+        })
 }
 
 fn base_spec(script: &str) -> ProcessSpec {
