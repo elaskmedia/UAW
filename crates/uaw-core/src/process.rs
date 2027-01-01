@@ -1100,7 +1100,9 @@ mod tests {
         .unwrap();
         assert!(
             output.status.is_some_and(|status| status.success()),
-            "stderr: {}",
+            "exit code: {:?}; stdout: {}; stderr: {}",
+            output.status.and_then(|status| status.code()),
+            String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "sandbox-ok");
@@ -1165,7 +1167,9 @@ mod tests {
         .unwrap();
         assert!(
             output.status.is_some_and(|status| status.success()),
-            "stderr: {}",
+            "exit code: {:?}; stdout: {}; stderr: {}",
+            output.status.and_then(|status| status.code()),
+            String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
         let content = std::fs::read_to_string(&target).unwrap();
