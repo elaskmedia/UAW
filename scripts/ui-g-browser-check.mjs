@@ -186,6 +186,13 @@ const mockSource = `
     input_formats: ["stl", "obj", "glb", "fcstd"],
     blender_targets: ["stl", "obj", "glb"],
   };
+  // Runtime setup (stage 1): both runtimes are presented as installed by
+  // default so the existing music and CAD checks keep their engine state.
+  const runtimeSetup = {
+    acestep: { kind: "acestep", state: "ready", installed: true, integrity: "ok", removable: true, detail: "ACE-Step 1.5 готов: движок и 25 файлов весов проверены по SHA-256.", license: "MIT", version: "ACE-Step 1.5 · turbo + LM 0.6B", path: "D:/UAW/engines/acestep/ace-portable", total_files: 25, ready_files: 25, download_total_bytes: 10115476414, download_remaining_bytes: 0, min_free_bytes: 0, min_ram_bytes: 17179869184, min_vram_bytes: 6442450944, parts: [] },
+    cadquery: { kind: "cadquery", state: "ready", installed: true, integrity: "ok", removable: true, detail: "CadQuery 2.8.0 · OCP 7.9.3.1.1 · trimesh 5.2.6 · NumPy 2.5.5. Среда CadQuery готова к построению деталей.", license: "Apache-2.0 · MIT", version: "CadQuery 2.8.0 · trimesh 5.2.6", path: "D:/UAW/engines/cadquery/venv", total_files: 1, ready_files: 1, download_total_bytes: 0, download_remaining_bytes: 0, min_free_bytes: 3221225472, min_ram_bytes: 0, min_vram_bytes: 0, parts: [] },
+  };
+  window.__UAW_MOCK_RUNTIME__ = runtimeSetup;
   const localModelLocation = (kind) => ({
     kind,
     directories: [{ label: "Папка UAW", path: "D:/UAW/models/" + kind }],
@@ -261,6 +268,19 @@ const mockSource = `
         case "p6_remove_app": p6.apps = p6.apps.filter((value) => value !== args.value); return null;
         case "p7_music_overview": return music;
         case "p7_music_inputs": return [];
+        case "runtime_setup_status": return runtimeSetup[args?.kind] ?? null;
+        case "runtime_setup_install": {
+          const current = runtimeSetup[args?.kind];
+          if (current) { current.state = "ready"; current.installed = true; current.integrity = "ok"; current.removable = true; }
+          return { kind: args?.kind, installed: true, already_installed: false, path: current?.path ?? "", bytes_downloaded: 0 };
+        }
+        case "runtime_setup_cancel": return true;
+        case "runtime_setup_remove": {
+          const current = runtimeSetup[args?.kind];
+          if (current) { current.state = "not_installed"; current.installed = false; current.integrity = "not_installed"; current.removable = false; }
+          return current ?? null;
+        }
+        case "plugin:event|listen": return 1;
         case "p8_video_overview": return video;
         case "p8_video_inputs": return [];
         case "p9_cad_overview": return cad;
@@ -391,7 +411,7 @@ try {
       if (await evaluate(expression)) return;
       await delay(80);
     }
-    throw new Error("Timed out waiting for: " + expression);
+    throw new Error("Timed out waiting for: " + expression + (errors.length ? " | console errors: " + JSON.stringify(errors.slice(0, 3)) : ""));
   };
   const viewport = async (width, height) => {
     await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
@@ -553,6 +573,31 @@ try {
   check(await evaluate("document.querySelectorAll('.cad-studio .music-jobs .music-job').length === 3 && document.querySelectorAll('.cad-studio .settings-grid input[type=number]').length === 6 && document.querySelector('.cad-studio')?.textContent?.includes('CadQuery 2.8.0') && document.querySelector('.cad-studio')?.textContent?.includes('mounting_plate.step') && document.querySelector('.cad-studio')?.textContent?.includes('Водонепроницаемая сетка')"), "P9 CAD screen did not render engines, template fields, outputs and validation.");
   check(await evaluate("document.querySelector('.cad-studio .local-models-panel')?.textContent?.includes('bracket.stl') && document.querySelector('.cad-studio .local-models-panel')?.textContent?.includes('Расположение моделей')"), "P9 CAD screen did not render the own source models panel.");
   await capture("ui-g-p9-cad");
+
+  await viewport(1366, 768);
+  await setStorage({ "uaw-locale": "ru", "uaw-theme": "dark", "uaw-advanced": "1" });
+  await reload();
+  await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.includes('Музыка и аудио'))?.click()");
+  await waitFor("Boolean(document.querySelector('.music-studio .runtime-setup'))");
+  await waitFor("Boolean(document.querySelector('.music-studio .runtime-setup')?.textContent?.includes('Установлено'))");
+  check(await evaluate("(() => { const panel = document.querySelector('.music-studio .runtime-setup'); const text = panel?.textContent ?? ''; return text.includes('ACE-Step 1.5 — локальная музыка') && text.includes('Установлено') && text.includes('готово 25 из 25') && !text.includes('pwsh') && !text.includes('prepare-cadquery-runtime'); })()"), "P7 music screen did not render the ACE-Step runtime setup controls without terminal hints.");
+  const rangeSetupLayout = await inspectLayout();
+  check(rangeSetupLayout.documentWidth <= 1366 && rangeSetupLayout.overflow.length === 0 && rangeSetupLayout.clipped.length === 0, "Music runtime setup controls overflow: " + JSON.stringify(rangeSetupLayout));
+  await evaluate("Object.assign(window.__UAW_MOCK_RUNTIME__.acestep, { state: 'partial', installed: false, integrity: 'partial', ready_files: 9 }); Array.from(document.querySelectorAll('.music-studio .runtime-setup button')).find((button) => button.textContent?.includes('Обновить статус'))?.click();");
+  await waitFor("Array.from(document.querySelectorAll('.music-studio .runtime-setup button')).some((button) => button.textContent?.includes('Продолжить установку'))", 5000);
+  check(await evaluate("(() => { const panel = document.querySelector('.music-studio .runtime-setup'); return panel?.textContent?.includes('Не полностью') && panel?.textContent?.includes('готово 9 из 25') && Array.from(panel?.querySelectorAll('button') ?? []).some((button) => button.textContent?.includes('Продолжить установку')); })()"), "Runtime setup partial state did not show the incomplete badge, file count and continue action.");
+  await evaluate("Array.from(document.querySelectorAll('.music-studio .runtime-setup button')).find((button) => button.textContent?.includes('Продолжить установку'))?.click()");
+  await waitFor("Boolean(document.querySelector('.music-studio .runtime-setup')?.textContent?.includes('Установлено'))", 5000);
+  check(await evaluate("window.__UAW_MOCK_RUNTIME__.acestep.installed === true && document.querySelector('.music-studio .runtime-setup')?.textContent?.includes('Установка завершена')"), "Runtime setup install button did not run the install command and report completion.");
+  await capture("ui-g-runtime-setup");
+
+  await viewport(1366, 768);
+  await setStorage({ "uaw-locale": "ru", "uaw-theme": "dark", "uaw-advanced": "1" });
+  await reload();
+  await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.trim() === '3D и CAD')?.click()");
+  await waitFor("Boolean(document.querySelector('.cad-studio .runtime-setup'))");
+  await waitFor("Boolean(document.querySelector('.cad-studio .runtime-setup')?.textContent?.includes('Установлено'))");
+  check(await evaluate("(() => { const text = Array.from(document.querySelectorAll('.cad-studio .runtime-setup')).map((node) => node.textContent ?? '').join(' '); return text.includes('CadQuery 2.8.0 и trimesh 5.2.6') && text.includes('Установлено') && !text.includes('pwsh') && !text.includes('prepare-cadquery-runtime'); })()"), "P9 CAD screen did not render the CadQuery runtime setup controls without terminal hints.");
 
   await viewport(1366, 768);
   await setStorage({ "uaw-locale": "ru", "uaw-theme": "dark", "uaw-advanced": "1" });

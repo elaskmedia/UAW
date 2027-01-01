@@ -1,6 +1,8 @@
+pub mod acestep_install;
 pub mod agent;
 pub mod backups;
 pub mod cad;
+pub mod cadquery_install;
 pub mod catalog;
 pub mod comfy;
 pub mod components;
@@ -28,6 +30,7 @@ pub mod p1;
 pub mod pc_control;
 pub mod process;
 pub mod runtime;
+pub mod runtime_install;
 pub mod secrets;
 pub mod security;
 pub mod setup_center;

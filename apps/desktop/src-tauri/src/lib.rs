@@ -6,12 +6,14 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, RunEvent, State};
+use uaw_core::acestep_install;
 use uaw_core::agent::{AgentService, AgentTaskView, CreateAgentTaskInput};
 use uaw_core::backups::{
     BackupExportResult, BackupImportPreview, BackupNotice, BackupService, BackupSummary,
     BackupTransferProgress, RestoreStageResult,
 };
 use uaw_core::cad::{CadInput, CadJobView, CadOverview, CadParameters, CadService};
+use uaw_core::cadquery_install;
 use uaw_core::catalog::{
     active_components, catalog_status, check_catalog, CatalogCheckResult, CatalogStatus,
 };
@@ -71,6 +73,7 @@ use uaw_core::p1::{
 use uaw_core::pc_control::{
     PcActionInput, PcActionResult, PcControlService, PcOpenSessionInput, PcOverview, PcSessionView,
 };
+use uaw_core::runtime_install::{RuntimeInstallProgress, RuntimeSetupResult, RuntimeSetupStatus};
 use uaw_core::setup_center::{
     build_setup_plan, health_checks as setup_health_checks, run_setup_plan, SetupHealthCheck,
     SetupPlan, SetupProgress,
@@ -223,6 +226,7 @@ struct DesktopState {
     music_engine: Arc<MusicEngine>,
     video: Arc<VideoService>,
     video_downloads: Arc<OfflinePackRegistry>,
+    runtime_installs: Arc<OfflinePackRegistry>,
     cad: Arc<CadService>,
 }
 
@@ -2064,6 +2068,81 @@ fn p7_music_engine_stop(state: State<'_, DesktopState>) -> Result<MusicEngineSta
 }
 
 #[tauri::command]
+async fn runtime_setup_status(
+    state: State<'_, DesktopState>,
+    kind: String,
+) -> Result<RuntimeSetupStatus, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || match kind.as_str() {
+        acestep_install::ACESTEP_KIND => Ok(acestep_install::status(&storage_root)),
+        cadquery_install::CADQUERY_KIND => Ok(cadquery_install::status(&storage_root)),
+        other => Err(format!("unknown runtime setup kind: {other}")),
+    })
+    .await
+    .map_err(|error| format!("runtime setup worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn runtime_setup_install(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    kind: String,
+    operation_id: String,
+) -> Result<RuntimeSetupResult, String> {
+    if kind != acestep_install::ACESTEP_KIND && kind != cadquery_install::CADQUERY_KIND {
+        return Err(format!("unknown runtime setup kind: {kind}"));
+    }
+    let storage_root = desktop_storage_root(&state)?;
+    let registry = Arc::clone(&state.runtime_installs);
+    let cancel = registry.register(&operation_id)?;
+    let token = Arc::clone(&cancel);
+    if kind == acestep_install::ACESTEP_KIND {
+        let _ = state.music_engine.stop();
+    }
+    let progress_app = app.clone();
+    let worker_kind = kind.clone();
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        let emit = |progress: RuntimeInstallProgress| {
+            let _ = progress_app.emit("uaw://runtime-setup-progress", &progress);
+        };
+        if worker_kind == acestep_install::ACESTEP_KIND {
+            acestep_install::install(&storage_root, &token, emit)
+        } else {
+            cadquery_install::install(&storage_root, &token, emit)
+        }
+    })
+    .await;
+    registry.release(&operation_id, &cancel);
+    joined.map_err(|error| format!("runtime setup worker failed: {error}"))?
+}
+
+#[tauri::command]
+fn runtime_setup_cancel(state: State<'_, DesktopState>, operation_id: String) -> bool {
+    state.runtime_installs.cancel(&operation_id)
+}
+
+#[tauri::command]
+async fn runtime_setup_remove(
+    state: State<'_, DesktopState>,
+    kind: String,
+) -> Result<RuntimeSetupStatus, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    match kind.as_str() {
+        acestep_install::ACESTEP_KIND => {
+            let _ = state.music_engine.stop();
+        }
+        cadquery_install::CADQUERY_KIND => {}
+        other => return Err(format!("unknown runtime setup kind: {other}")),
+    }
+    tauri::async_runtime::spawn_blocking(move || match kind.as_str() {
+        acestep_install::ACESTEP_KIND => acestep_install::remove(&storage_root),
+        _ => cadquery_install::remove(&storage_root),
+    })
+    .await
+    .map_err(|error| format!("runtime setup worker failed: {error}"))?
+}
+
+#[tauri::command]
 async fn p8_video_overview(
     state: State<'_, DesktopState>,
     limit: Option<u32>,
@@ -2383,6 +2462,7 @@ pub fn run() {
                 music_engine,
                 video,
                 video_downloads: Arc::new(OfflinePackRegistry::default()),
+                runtime_installs: Arc::new(OfflinePackRegistry::default()),
                 cad,
             });
             recovery_agent.recover_in_background();
@@ -2606,6 +2686,10 @@ pub fn run() {
             p7_music_engine_status,
             p7_music_engine_start,
             p7_music_engine_stop,
+            runtime_setup_status,
+            runtime_setup_install,
+            runtime_setup_cancel,
+            runtime_setup_remove,
             p8_video_overview,
             p8_video_model_download,
             p8_video_model_download_cancel,

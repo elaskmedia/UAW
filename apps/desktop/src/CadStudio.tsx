@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useI18n } from "./i18n";
 import { LocalModelsPanel, useLocalModels } from "./LocalModels";
+import { RuntimeSetupControls, useRuntimeSetup } from "./RuntimeSetup";
 import { Select } from "./Select";
 
 type CadParameters = Record<string, string | number> & { template: string };
@@ -189,6 +190,16 @@ export function CadStudio() {
     setFields(defaultFields(first));
   }, [data]);
 
+  const refreshAfterCadSetup = useCallback(async () => {
+    try {
+      const overview = await invoke<CadOverview>("p9_cad_overview", { limit: 40, refreshEngines: true });
+      if (overview && typeof overview === "object" && !Array.isArray(overview)) setData(overview);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }, []);
+  const cadquerySetup = useRuntimeSetup("cadquery", () => { void refreshAfterCadSetup(); });
+
   const templates = data?.templates ?? [];
   const engines = data?.engines ?? [];
   const activeTemplate = templates.find((item) => item.id === templateId) ?? templates[0];
@@ -309,7 +320,7 @@ export function CadStudio() {
     return blenderReady;
   }
 
-  const submitDisabled = busy !== null || !cadqueryReady || !activeTemplate || !numericValues.valid;
+  const submitDisabled = busy !== null || cadquerySetup.busy || !cadqueryReady || !activeTemplate || !numericValues.valid;
   const convertDisabled = busy !== null || !selectedInput || !effectiveTarget || !targetReady;
 
   return (
@@ -337,6 +348,7 @@ export function CadStudio() {
               <span>{t("cad.engineRequired")}: {engine.required_version}</span>
             </div>
             <p className="music-hint">{engine.detail}</p>
+            {engine.id === "cadquery" ? <RuntimeSetupControls kind="cadquery" controller={cadquerySetup} /> : null}
           </article>)}
           {!engines.length ? <p className="music-empty">{t("cad.loading")}</p> : null}
         </div>
@@ -369,6 +381,7 @@ export function CadStudio() {
             </div>
             <p className="music-hint">{t("cad.holesHint")}</p>
             {!cadqueryReady ? <p className="music-note">{cadquery?.detail ?? t("cad.designUnavailable")}</p> : null}
+            {!cadqueryReady ? <RuntimeSetupControls kind="cadquery" controller={cadquerySetup} /> : null}
             <div className="form-actions">
               <button type="button" className="primary" onClick={() => void enqueueParametric()} disabled={submitDisabled}>{busy === "enqueue" ? t("cad.enqueuing") : t("cad.enqueue")}</button>
             </div>

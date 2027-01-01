@@ -1258,7 +1258,7 @@ impl CadService {
             return Err(JobFailure::new(
                 "component_missing",
                 format!(
-                    "Параметрический движок CadQuery {CADQUERY_VERSION} не установлен. Подготовьте локальную среду {CADQUERY_RUNTIME_DIR} скриптом scripts/prepare-cadquery-runtime.ps1."
+                    "Параметрический движок CadQuery {CADQUERY_VERSION} не установлен. Нажмите «Установить» в карточке CadQuery в разделе «3D и CAD» или «Оборудование и движки»."
                 ),
             ));
         }
@@ -1540,9 +1540,7 @@ impl CadService {
         };
         if !python.is_file() {
             return CadEngineView {
-                detail: format!(
-                    "Параметрический движок не установлен. Подготовьте локальную среду {CADQUERY_RUNTIME_DIR} командой: pwsh -File scripts/prepare-cadquery-runtime.ps1"
-                ),
+                detail: "Параметрический движок не установлен. Нажмите «Установить» в карточке CadQuery в разделе «3D и CAD» или «Оборудование и движки».".to_owned(),
                 ..base
             };
         }
@@ -1568,7 +1566,7 @@ impl CadService {
                         "CadQuery и trimesh закреплённых версий готовы.".to_owned()
                     } else {
                         format!(
-                            "Установлены другие версии: нужны CadQuery {CADQUERY_VERSION} и trimesh {TRIMESH_VERSION}. Подготовьте среду заново скриптом scripts/prepare-cadquery-runtime.ps1."
+                            "Установлены другие версии: нужны CadQuery {CADQUERY_VERSION} и trimesh {TRIMESH_VERSION}. Нажмите «Восстановить» в карточке CadQuery."
                         )
                     },
                     executable: Some(display_path(&python)),

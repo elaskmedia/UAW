@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useI18n } from "./i18n";
 import { LocalModelsPanel, useLocalModels } from "./LocalModels";
+import { RuntimeSetupControls, useRuntimeSetup } from "./RuntimeSetup";
 import { Select } from "./Select";
 
 type MusicParameters = {
@@ -136,6 +137,8 @@ export function MusicStudio({ embedded = false, instrumentalOnly = false }: { em
     document.addEventListener("visibilitychange", onVisible);
     return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [refresh]);
+
+  const acestepSetup = useRuntimeSetup("acestep", refresh);
 
   const effectiveKind = instrumentalOnly ? "instrumental" : kind;
   const needsSource = SOURCE_KINDS.includes(effectiveKind);
@@ -292,10 +295,11 @@ export function MusicStudio({ embedded = false, instrumentalOnly = false }: { em
             {engine?.endpoint ? <div><dt>API</dt><dd><bdi>{engine.endpoint}</bdi></dd></div> : null}
           </dl>
           <div className="form-actions">
-            {!isRunning ? <button type="button" className="primary" onClick={() => void startEngine()} disabled={busy !== null || !engine?.installed}>{busy === "engine-start" ? t("music.engineStarting") : t("music.engineStart")}</button> : null}
+            {!isRunning ? <button type="button" className="primary" onClick={() => void startEngine()} disabled={busy !== null || acestepSetup.busy || !engine?.installed || (acestepSetup.status !== null && !acestepSetup.status.installed)}>{busy === "engine-start" ? t("music.engineStarting") : t("music.engineStart")}</button> : null}
             {isRunning ? <button type="button" className="danger" onClick={() => void stopEngine()} disabled={busy !== null}>{busy === "engine-stop" ? t("music.engineStopping") : t("music.engineStop")}</button> : null}
           </div>
           <p className="music-hint">{t("music.engineHint")}</p>
+          <RuntimeSetupControls kind="acestep" controller={acestepSetup} />
           {engine?.log_tail?.length ? <details><summary>{t("music.engineLog")}</summary><pre>{engine.log_tail.join("\n")}</pre></details> : null}
           <LocalModelsPanel kind="music" controller={localModels} compact />
         </div>

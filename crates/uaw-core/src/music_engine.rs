@@ -135,7 +135,7 @@ impl MusicEngine {
         }
         let Some(install) = locate_acestep_home(self.root.canonical()) else {
             return Err(
-                "ACE-Step 1.5 не установлен. Установите официальный портативный пакет в engines/acestep."
+                "ACE-Step 1.5 не установлен. Нажмите «Установить» на экране музыки или в разделе «Оборудование и движки»."
                     .to_owned(),
             );
         };
@@ -567,7 +567,7 @@ fn initial_status(root: &Path) -> MusicEngineStatus {
         detail: if installed {
             "ACE-Step 1.5 установлен и остановлен".to_owned()
         } else {
-            "ACE-Step 1.5 не установлен. Нужен официальный портативный пакет и MIT-веса.".to_owned()
+            "ACE-Step 1.5 не установлен. Нажмите «Установить» на экране музыки или в разделе «Оборудование и движки».".to_owned()
         },
         log_tail: Vec::new(),
         home: home.map(|path| path.to_string_lossy().into_owned()),

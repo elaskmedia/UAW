@@ -41,3 +41,5 @@
 - [ADR-039](ADR-039-application-updates-and-distribution.md) — подписанные обновления приложения через Tauri updater, статический `latest.json`, release-конвейер GitHub Actions и матрица совместимости форматов.
 - [ADR-040](ADR-040-local-user-models.md) — реестр своих уже скачанных моделей, папки и профили движков, проверка форматов, провенанс, скрытие и импорт GGUF в Ollama.
 - [ADR-041](ADR-041-data-migration-and-cleanup.md) — перенос корня данных с проверкой SHA-256, журналом и откатом, перенос моделей Ollama и инвентаризация лишних файлов.
+- [ADR-042](ADR-042-windows-1-0-limits.md) — окончательные ограничения Windows 11 1.0 по открытым пунктам этапа 3.
+- [ADR-043](ADR-043-in-app-install-acestep-and-cadquery.md) — установка ACE-Step 1.5 с весами и среды CadQuery/trimesh из интерфейса UAW, снимает ограничения ADR-042 на ручную подготовку.

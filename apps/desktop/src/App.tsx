@@ -21,6 +21,7 @@ import { MusicStudio } from "./MusicStudio";
 import { VideoStudio } from "./VideoStudio";
 import { CadStudio } from "./CadStudio";
 import { LocalModelsPanel, useLocalModels } from "./LocalModels";
+import { RuntimeSetupCard } from "./RuntimeSetup";
 import { DownloadRateLabel } from "./DownloadMetrics";
 import { StorageSpaceSummary } from "./StorageSpace";
 import { Workshop } from "./Workshop";
@@ -3592,6 +3593,8 @@ function App() {
                     </article>
                   );
                 })}
+                <RuntimeSetupCard kind="acestep" />
+                <RuntimeSetupCard kind="cadquery" />
               </div>
             </div>
             <div className="panel offline-pack-entry">
