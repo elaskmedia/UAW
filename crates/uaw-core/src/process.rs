@@ -560,6 +560,9 @@ pub fn mark_low_integrity_dir(path: &Path) -> io::Result<()> {
         GetSecurityDescriptorSacl, ACL, LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
     };
 
+    if has_required_low_integrity_label(path)? {
+        return Ok(());
+    }
     // Mandatory label SACL: object and container inheritance, no-write-up, Low level.
     let sddl: Vec<u16> = "S:(ML;OICI;NW;;;LW)\0".encode_utf16().collect();
     let wide = wide_os(path.as_os_str());
@@ -605,9 +608,73 @@ pub fn mark_low_integrity_dir(path: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(windows)]
+fn has_required_low_integrity_label(path: &Path) -> io::Result<bool> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+    let wide = wide_os(path.as_os_str());
+    unsafe {
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let status = GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            LABEL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        );
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let result = (|| -> io::Result<bool> {
+            let mut text: *mut u16 = std::ptr::null_mut();
+            let mut length = 0u32;
+            if ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                1,
+                LABEL_SECURITY_INFORMATION,
+                &mut text,
+                &mut length,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(text, length as usize));
+            LocalFree(text as _);
+            Ok(sddl.contains("ML;OICI;NW;;;LW"))
+        })();
+        LocalFree(descriptor as _);
+        result
+    }
+}
+
 #[cfg(not(windows))]
 pub fn mark_low_integrity_dir(_path: &Path) -> io::Result<()> {
     Ok(())
+}
+
+/// Prepares a directory for a Low-integrity helper. Startup must not abort if
+/// the configured storage folder cannot carry a mandatory label (for example,
+/// when the current user has Modify but not Write DACL). Callers retry this
+/// immediately before launching the optional helper and surface the returned
+/// message to the user instead.
+pub fn prepare_sandbox_directory(path: &Path) -> Result<(), String> {
+    let failure = |error: io::Error| {
+        format!(
+            "Не удалось подготовить каталог «{}» для изолированного движка: {error}. \
+             Функции, которым нужен этот движок, недоступны. Выберите папку данных, \
+             созданную вашей учётной записью, или выдайте ей полный доступ.",
+            path.display()
+        )
+    };
+    std::fs::create_dir_all(path).map_err(failure)?;
+    mark_low_integrity_dir(path).map_err(failure)
 }
 
 #[cfg(windows)]
@@ -1080,6 +1147,8 @@ mod tests {
         let directory = tempdir().unwrap();
         let low_directory = directory.path().join("low");
         std::fs::create_dir(&low_directory).unwrap();
+        mark_low_integrity_dir(&low_directory).unwrap();
+        // A repeated preparation must accept the label that is already present.
         mark_low_integrity_dir(&low_directory).unwrap();
         let target = low_directory.join("allowed.txt");
         let output = run_bounded(

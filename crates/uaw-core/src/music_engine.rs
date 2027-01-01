@@ -7,7 +7,7 @@
 
 use crate::engine_supervisor::EngineLifecycle;
 use crate::process::{
-    external_path, mark_low_integrity_dir, sandboxed_environment, ManagedProcess, ProcessSpec,
+    external_path, prepare_sandbox_directory, sandboxed_environment, ManagedProcess, ProcessSpec,
     SandboxPolicy,
 };
 use crate::security::StorageRoot;
@@ -72,12 +72,17 @@ impl MusicEngine {
     pub fn open(storage_root: &Path) -> Result<Self, String> {
         let root = StorageRoot::create(storage_root).map_err(|error| error.to_string())?;
         let sandbox_temp = root.canonical().join("sandbox-tmp");
-        fs::create_dir_all(&sandbox_temp)
-            .map_err(|error| format!("create ACE-Step sandbox temp: {error}"))?;
-        mark_low_integrity_dir(&sandbox_temp)
-            .map_err(|error| format!("prepare ACE-Step sandbox temp: {error}"))?;
+        // An unavailable sandbox must not abort the whole desktop. The error
+        // is shown in the engine status and `start` retries the preparation.
+        let preparation_error = prepare_sandbox_directory(&sandbox_temp).err();
         let data_dir = root.canonical().join("engine-data").join("acestep");
-        let status = initial_status(root.canonical());
+        let mut status = initial_status(root.canonical());
+        if status.installed {
+            if let Some(error) = preparation_error {
+                status.lifecycle = EngineLifecycle::Error;
+                status.detail = error;
+            }
+        }
         let health_client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -134,6 +139,7 @@ impl MusicEngine {
                     .to_owned(),
             );
         };
+        prepare_sandbox_directory(&self.sandbox_temp)?;
         self.prepare_directories(&install)?;
         let port = choose_loopback_port()?;
         let endpoint = format!("http://127.0.0.1:{port}");
@@ -371,10 +377,7 @@ impl MusicEngine {
     }
 
     fn prepare_directories(&self, install: &Path) -> Result<(), String> {
-        fs::create_dir_all(&self.data_dir)
-            .map_err(|error| format!("create ACE-Step data directory: {error}"))?;
-        mark_low_integrity_dir(&self.data_dir)
-            .map_err(|error| format!("prepare ACE-Step data directory: {error}"))?;
+        prepare_sandbox_directory(&self.data_dir)?;
         for child in [
             "tmp",
             "triton",
@@ -384,26 +387,19 @@ impl MusicEngine {
             "hf-modules",
         ] {
             let directory = self.data_dir.join(child);
-            fs::create_dir_all(&directory)
-                .map_err(|error| format!("create ACE-Step data directory: {error}"))?;
-            mark_low_integrity_dir(&directory)
-                .map_err(|error| format!("prepare ACE-Step data directory: {error}"))?;
+            prepare_sandbox_directory(&directory)?;
         }
         // The pinned API server hard-codes its dispatcher cache under
         // <install>/.cache/acestep and does not expose an override. Prepare
         // only that cache subtree for the Low-integrity worker so the rest of
         // the installation keeps its normal write protection.
         let cache_root = install.join(".cache").join("acestep");
-        fs::create_dir_all(&cache_root)
-            .map_err(|error| format!("create ACE-Step cache directory: {error}"))?;
-        mark_low_integrity_dir(&cache_root)
-            .map_err(|error| format!("prepare ACE-Step cache directory: {error}"))?;
+        prepare_sandbox_directory(&cache_root)?;
         // ACE-Step refreshes its Python model definition in this directory
         // on startup. Only the pinned DiT directory is writable by the worker.
         let dit_dir = install.join("checkpoints").join("acestep-v15-turbo");
         if dit_dir.is_dir() {
-            mark_low_integrity_dir(&dit_dir)
-                .map_err(|error| format!("prepare ACE-Step model directory: {error}"))?;
+            prepare_sandbox_directory(&dit_dir)?;
         }
         Ok(())
     }
@@ -633,4 +629,36 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_sandbox_does_not_abort_music_engine_startup() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        // A regular file where the sandbox directory belongs makes preparation
+        // fail without changing ACLs on the test machine.
+        fs::write(directory.path().join("sandbox-tmp"), b"not a directory")
+            .expect("block sandbox directory");
+        let install = directory.path().join("engines").join("acestep");
+        fs::create_dir_all(install.join("python_embeded")).expect("python dir");
+        fs::create_dir_all(install.join("acestep")).expect("acestep dir");
+        fs::write(install.join("python_embeded").join("python.exe"), b"test")
+            .expect("python placeholder");
+        fs::write(install.join("acestep").join("api_server.py"), b"test")
+            .expect("server placeholder");
+
+        let engine = Arc::new(MusicEngine::open(directory.path()).expect("engine opens"));
+        let status = engine.status();
+        assert_eq!(status.lifecycle, EngineLifecycle::Error);
+        assert!(status.detail.contains("Не удалось подготовить каталог"));
+
+        let error = engine
+            .start()
+            .expect_err("start must explain the unavailable sandbox");
+        assert!(error.contains("Не удалось подготовить каталог"));
+        assert!(error.contains("песочниц") || error.contains("изолированного движка"));
+    }
 }

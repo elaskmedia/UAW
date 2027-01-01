@@ -9,6 +9,7 @@ export type SupportMethod = { id: string; title: string; details: string; hint?:
 export const APP_INFO = {
   name: "UAW",
   fullName: "Universal AI Workstation",
+  releaseChannel: "openBeta" as const,
   version: "1.0.0",
   tagline: "Персональная AI-студия для Windows",
   description:

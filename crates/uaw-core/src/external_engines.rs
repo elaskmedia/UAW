@@ -1,6 +1,6 @@
 use crate::hardware::{find_in_path, find_managed_engine};
 use crate::process::{
-    external_path, mark_low_integrity_dir, run_bounded, sandboxed_environment, ProcessOutput,
+    external_path, prepare_sandbox_directory, run_bounded, sandboxed_environment, ProcessOutput,
     ProcessSpec, SandboxPolicy,
 };
 use crate::security::StorageRoot;
@@ -45,13 +45,11 @@ impl ExternalEngineService {
                 .map_err(|error| error.to_string())?;
         }
         let artifacts = root.canonical().join("artifacts");
-        mark_low_integrity_dir(&artifacts)
-            .map_err(|error| format!("prepare sandboxed artifacts directory: {error}"))?;
+        // These directories are checked again immediately before spawning an
+        // optional engine, so denied labels do not abort desktop startup.
+        let _ = prepare_sandbox_directory(&artifacts);
         let sandbox_temp = root.canonical().join("sandbox-tmp");
-        fs::create_dir_all(&sandbox_temp)
-            .map_err(|error| format!("create sandbox temp directory: {error}"))?;
-        mark_low_integrity_dir(&sandbox_temp)
-            .map_err(|error| format!("prepare sandbox temp directory: {error}"))?;
+        let _ = prepare_sandbox_directory(&sandbox_temp);
         Ok(Self { root, sandbox_temp })
     }
 
@@ -317,6 +315,8 @@ impl ExternalEngineService {
         args: Vec<String>,
         timeout: Duration,
     ) -> Result<ProcessOutput, String> {
+        prepare_sandbox_directory(&self.root.canonical().join("artifacts"))?;
+        prepare_sandbox_directory(&self.sandbox_temp)?;
         run_bounded(
             &ProcessSpec {
                 program: executable.to_path_buf(),
@@ -414,5 +414,12 @@ mod tests {
             .convert_blender(&source, &destination, "stl", "exe")
             .unwrap_err();
         assert!(error.contains("supports stl"));
+    }
+
+    #[test]
+    fn unavailable_sandbox_does_not_abort_external_engine_startup() {
+        let directory = tempdir().unwrap();
+        fs::write(directory.path().join("sandbox-tmp"), b"not a directory").unwrap();
+        ExternalEngineService::open(directory.path()).expect("external engine service still opens");
     }
 }

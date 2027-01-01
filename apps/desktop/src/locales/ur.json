@@ -1293,5 +1293,6 @@
   "help.limits.tools": "Creative tools and PC control: PC sessions are not restored after restart, and screenshots, traces, clipboard access and downloads are not captured. Music does not install ACE-Step automatically or support vocal-to-BGM. Video uses one silent profile. 3D and CAD do not open textual .gltf or run user scripts, assemblies, drawings or rendering.",
   "help.limits.automation": "Automation: there is no public CLI or HTTP API for tools. Recovery after a failure may ask again before a dangerous action and does not guarantee exactly one external call.",
   "help.limits.security": "Security and updates: AppContainer and network isolation are outside this release. Updates are installed manually, and the app has no automatic rollback. The official signed component catalog is published in stage 5.",
-  "help.limits.localization": "Localization: new P6–P10 text in languages other than Russian and English falls back to English; Rust and Python diagnostic messages are not translated; Ukrainian is not included."
+  "help.limits.localization": "Localization: new P6–P10 text in languages other than Russian and English falls back to English; Rust and Python diagnostic messages are not translated; Ukrainian is not included.",
+  "appUpdate.openBeta": "اوپن بیٹا"
 }

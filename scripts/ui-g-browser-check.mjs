@@ -675,7 +675,7 @@ try {
   await reload();
   await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.includes('Настройки'))?.click()");
   await waitFor("Boolean(document.querySelector('.update-panel .app-update-group'))");
-  check(await evaluate("Boolean(document.querySelector('.update-panel')?.textContent?.includes('Установленная версия: 1.0.0')) && Boolean(document.querySelector('.update-panel')?.textContent?.includes('Проверка ещё не выполнялась'))"), "P10 app update panel did not show the current version and idle state.");
+  check(await evaluate("Boolean(document.querySelector('.update-panel')?.textContent?.includes('Установленная версия: 1.0.0')) && Boolean(document.querySelector('.update-panel')?.textContent?.includes('Открытая бета')) && Boolean(document.querySelector('.update-panel')?.textContent?.includes('Проверка ещё не выполнялась'))"), "P10 app update panel did not show the current version, open-beta label and idle state.");
   await evaluate("Array.from(document.querySelectorAll('.app-update-group button')).find((button) => button.textContent?.includes('Проверить приложение'))?.click()");
   await waitFor("Boolean(document.querySelector('.app-update-available'))");
   check(await evaluate("document.querySelector('.app-update-available')?.textContent?.includes('Доступна версия 0.2.0') && document.querySelector('.app-update-available')?.textContent?.includes('Подписанное обновление') && Boolean(Array.from(document.querySelectorAll('.app-update-available button')).find((button) => button.textContent?.includes('Скачать и установить')))"), "P10 app update panel did not render the available release, notes and install action.");
@@ -684,6 +684,11 @@ try {
   await evaluate("document.querySelector('.update-panel')?.scrollIntoView({ block: 'start' })");
   await delay(150);
   await capture("ui-g-p10-app-update");
+
+  await evaluate("Array.from(document.querySelectorAll('.sidebar-foot-btn')).find((button) => button.textContent?.includes('О программе'))?.click()");
+  await waitFor("Boolean(document.querySelector('#about-title'))");
+  check(await evaluate("Boolean(document.querySelector('.about-head')?.textContent?.includes('версия 1.0.0')) && Boolean(document.querySelector('.about-head')?.textContent?.includes('Открытая бета'))"), "About dialog did not show version 1.0.0 with the open-beta label.");
+  await evaluate("document.querySelector('.modal-close')?.click()");
 
   await setStorage({ "uaw-theme": "dark" });
   await reload();

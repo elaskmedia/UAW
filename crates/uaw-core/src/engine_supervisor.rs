@@ -7,8 +7,8 @@
 use crate::comfy::ComfyService;
 use crate::hardware::{find_in_path, find_managed_engine};
 use crate::process::{
-    external_path, mark_low_integrity_dir, run_bounded, sandboxed_environment, ManagedProcess,
-    ProcessSpec, SandboxPolicy,
+    external_path, mark_low_integrity_dir, prepare_sandbox_directory, run_bounded,
+    sandboxed_environment, ManagedProcess, ProcessSpec, SandboxPolicy,
 };
 use crate::security::StorageRoot;
 use reqwest::blocking::Client;
@@ -100,19 +100,21 @@ impl EngineSupervisor {
     pub fn open(storage_root: &Path, comfy: Arc<ComfyService>) -> Result<Self, String> {
         let root = StorageRoot::create(storage_root).map_err(|error| error.to_string())?;
         let sandbox_temp = root.canonical().join("sandbox-tmp");
-        fs::create_dir_all(&sandbox_temp)
-            .map_err(|error| format!("create engine sandbox temp: {error}"))?;
-        mark_low_integrity_dir(&sandbox_temp)
-            .map_err(|error| format!("prepare engine sandbox temp: {error}"))?;
+        let mut preparation_error = prepare_sandbox_directory(&sandbox_temp).err();
         // ComfyUI removes and recreates its temp directory on startup. Keep all
         // mutable runtime folders outside the read-only engine installation so
         // a sandboxed Low-integrity process can manage them safely.
         let comfy_data = root.canonical().join("engine-data").join("comfyui");
-        fs::create_dir_all(&comfy_data)
-            .map_err(|error| format!("create ComfyUI data directory: {error}"))?;
-        mark_low_integrity_dir(&comfy_data)
-            .map_err(|error| format!("prepare ComfyUI data directory: {error}"))?;
-        let status = initial_comfy_status(root.canonical());
+        if preparation_error.is_none() {
+            preparation_error = prepare_sandbox_directory(&comfy_data).err();
+        }
+        let mut status = initial_comfy_status(root.canonical());
+        if status.installed {
+            if let Some(error) = preparation_error {
+                status.lifecycle = EngineLifecycle::Error;
+                status.detail = error;
+            }
+        }
         let health_client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -482,6 +484,8 @@ impl EngineSupervisor {
     }
 
     fn prepare_comfy_directories(&self) -> Result<(), String> {
+        prepare_sandbox_directory(&self.sandbox_temp)?;
+        prepare_sandbox_directory(&self.comfy_data)?;
         for name in [
             "output",
             "input",
@@ -774,5 +778,34 @@ mod tests {
         for name in ["output", "input", "user", "previews", "temp"] {
             assert!(supervisor.comfy_data.join(name).is_dir(), "{name}");
         }
+    }
+
+    #[test]
+    fn unavailable_sandbox_does_not_abort_comfyui_supervisor_startup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("sandbox-tmp"), b"not a directory")
+            .expect("block sandbox directory");
+        let portable = dir
+            .path()
+            .join("engines")
+            .join("comfyui")
+            .join("ComfyUI_windows_portable");
+        fs::create_dir_all(portable.join("python_embeded")).expect("python dir");
+        fs::create_dir_all(portable.join("ComfyUI")).expect("comfy dir");
+        fs::write(portable.join("python_embeded").join("python.exe"), b"test")
+            .expect("python placeholder");
+        fs::write(portable.join("ComfyUI").join("main.py"), b"test").expect("main placeholder");
+
+        let comfy = Arc::new(ComfyService::new(None).expect("service"));
+        let supervisor =
+            Arc::new(EngineSupervisor::open(dir.path(), comfy).expect("supervisor still opens"));
+        let status = supervisor.refresh_comfy_status();
+        assert_eq!(status.lifecycle, EngineLifecycle::Error);
+        assert!(status.detail.contains("Не удалось подготовить каталог"));
+
+        let error = supervisor
+            .start_comfyui()
+            .expect_err("start must explain the unavailable sandbox");
+        assert!(error.contains("Не удалось подготовить каталог"));
     }
 }

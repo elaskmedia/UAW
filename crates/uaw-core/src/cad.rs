@@ -7,8 +7,8 @@ use crate::db::Database;
 use crate::external_engines::ExternalEngineService;
 use crate::installer::ensure_free_space;
 use crate::process::{
-    external_path, mark_low_integrity_dir, run_bounded, sandboxed_environment, ProcessOutput,
-    ProcessSpec, SandboxPolicy,
+    external_path, mark_low_integrity_dir, prepare_sandbox_directory, run_bounded,
+    sandboxed_environment, ProcessOutput, ProcessSpec, SandboxPolicy,
 };
 use crate::security::StorageRoot;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -475,8 +475,9 @@ impl CadService {
                 .map_err(|error| format!("create CAD directory {directory}: {error}"))?;
         }
         let sandbox_temp = storage.canonical().join("sandbox-tmp");
-        mark_low_integrity_dir(&sandbox_temp)
-            .map_err(|error| format!("prepare CAD sandbox directory: {error}"))?;
+        // A label failure is reported when a CAD job launches its sandboxed
+        // helper and must not prevent the desktop application from opening.
+        let _ = prepare_sandbox_directory(&sandbox_temp);
         let database_path = storage
             .resolve_for_write(Path::new("metadata/uaw.db"))
             .map_err(|error| error.to_string())?;
@@ -1271,6 +1272,7 @@ impl CadService {
         args: &[String],
         timeout: Duration,
     ) -> Result<ProcessOutput, String> {
+        prepare_sandbox_directory(&self.sandbox_temp)?;
         let mut env = sandboxed_environment(&self.sandbox_temp);
         env.insert("PYTHONDONTWRITEBYTECODE".to_owned(), "1".to_owned());
         let mut full_args = vec![
@@ -2638,5 +2640,12 @@ mod tests {
         assert_eq!(interrupted.error_code.as_deref(), Some("interrupted"));
         assert!(interrupted.error.unwrap().contains("перезапущен"));
         assert!(reopened.claim_next().unwrap().is_none());
+    }
+
+    #[test]
+    fn unavailable_sandbox_does_not_abort_cad_service_startup() {
+        let directory = tempdir().unwrap();
+        fs::write(directory.path().join("sandbox-tmp"), b"not a directory").unwrap();
+        CadService::open(directory.path()).expect("CAD service still opens");
     }
 }

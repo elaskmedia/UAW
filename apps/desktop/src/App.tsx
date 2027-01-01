@@ -3166,7 +3166,7 @@ function App() {
                   <div className="section-heading">
                     <div>
                       <h3>{t("appUpdate.title")}</h3>
-                      <p className="muted small">{appUpdateStatus ? t("appUpdate.current", { version: appUpdateStatus.current_version }) : t("appUpdate.loading")}</p>
+                      <p className="muted small">{appUpdateStatus ? <>{t("appUpdate.current", { version: appUpdateStatus.current_version })} {APP_INFO.releaseChannel === "openBeta" ? <span className="badge warning">{t("appUpdate.openBeta")}</span> : null}</> : t("appUpdate.loading")}</p>
                     </div>
                     <button className="secondary" type="button" disabled={busyAction !== null} onClick={() => void checkAppUpdate()}>
                       {busyAction === "app-update-check" ? t("appUpdate.checking") : t("appUpdate.check")}
@@ -4025,7 +4025,7 @@ function App() {
         <div className="modal-backdrop glass-scrim" role="presentation" onClick={closeOverlay}>
           <div ref={overlayRef} className="modal" role="dialog" aria-modal="true" aria-labelledby="about-title" tabIndex={-1} onClick={(event) => event.stopPropagation()}>
             <button className="icon-button modal-close" aria-label={t("common.close")} onClick={closeOverlay}>×</button>
-            <div className="about-head"><div className="about-logo"><img src={uawLogo} alt="UAW" /></div><div><h2 id="about-title">{APP_INFO.name}</h2><p className="muted">{APP_INFO.fullName} · {t("about.version", { version: APP_INFO.version })}</p></div></div>
+            <div className="about-head"><div className="about-logo"><img src={uawLogo} alt="UAW" /></div><div><h2 id="about-title">{APP_INFO.name}</h2><p className="muted">{APP_INFO.fullName} · {t("about.version", { version: APP_INFO.version })} {APP_INFO.releaseChannel === "openBeta" ? <span className="badge warning">{t("appUpdate.openBeta")}</span> : null}</p></div></div>
             <p>{t("about.description")}</p>
             <div className="about-box"><strong>{t("about.cost")}</strong><p>{t("about.pricing")}</p></div>
             <div className="about-box"><strong>{t("about.contacts")}</strong><div className="contact-list">{APP_INFO.contacts.map((contact) => <span key={contact.label}>{contact.label === "Автор" ? t("about.author") : contact.label}: {contact.href ? <a href={contact.href}>{contact.value}</a> : contact.value}</span>)}</div></div>

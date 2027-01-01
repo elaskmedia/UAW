@@ -1,6 +1,6 @@
 use crate::hardware::{find_in_path, find_managed_engine};
 use crate::process::{
-    mark_low_integrity_dir, run_bounded, sandboxed_environment, ProcessOutput, ProcessSpec,
+    prepare_sandbox_directory, run_bounded, sandboxed_environment, ProcessOutput, ProcessSpec,
     SandboxPolicy,
 };
 use crate::security::StorageRoot;
@@ -48,13 +48,11 @@ impl FfmpegService {
         root.create_dir_all(Path::new("media"))
             .map_err(|error| format!("create media root: {error}"))?;
         let media_dir = root.canonical().join("media");
-        mark_low_integrity_dir(&media_dir)
-            .map_err(|error| format!("prepare sandboxed media directory: {error}"))?;
+        // Preparation is retried before each FFmpeg launch, so a denied label
+        // does not prevent UAW from opening its other services.
+        let _ = prepare_sandbox_directory(&media_dir);
         let sandbox_temp = root.canonical().join("sandbox-tmp");
-        fs::create_dir_all(&sandbox_temp)
-            .map_err(|error| format!("create sandbox temp directory: {error}"))?;
-        mark_low_integrity_dir(&sandbox_temp)
-            .map_err(|error| format!("prepare sandbox temp directory: {error}"))?;
+        let _ = prepare_sandbox_directory(&sandbox_temp);
         let executable = find_managed_engine(storage_root, "ffmpeg", &["ffmpeg.exe", "ffmpeg"])
             .or_else(|| find_in_path(&["ffmpeg.exe", "ffmpeg"]));
         Ok(Self {
@@ -477,6 +475,8 @@ impl FfmpegService {
         args: Vec<String>,
         timeout: Duration,
     ) -> Result<ProcessOutput, String> {
+        prepare_sandbox_directory(&self.root.canonical().join("media"))?;
+        prepare_sandbox_directory(&self.sandbox_temp)?;
         run_bounded(
             &ProcessSpec {
                 program: executable.to_path_buf(),
@@ -542,5 +542,12 @@ mod tests {
                 .unwrap_err()
                 .contains("FFmpeg"));
         }
+    }
+
+    #[test]
+    fn unavailable_sandbox_does_not_abort_media_service_startup() {
+        let directory = tempdir().unwrap();
+        fs::write(directory.path().join("sandbox-tmp"), b"not a directory").unwrap();
+        FfmpegService::open(directory.path()).expect("media service still opens");
     }
 }

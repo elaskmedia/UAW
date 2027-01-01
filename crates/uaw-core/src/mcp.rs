@@ -1,5 +1,5 @@
 use crate::process::{
-    mark_low_integrity_dir, sandboxed_environment, ManagedProcess, ProcessSpec, SandboxPolicy,
+    prepare_sandbox_directory, sandboxed_environment, ManagedProcess, ProcessSpec, SandboxPolicy,
 };
 use crate::secrets::{protect_secret, unprotect_secret};
 use crate::security::StorageRoot;
@@ -8,7 +8,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -76,8 +76,9 @@ impl McpService {
             .map_err(|error| error.to_string())?;
         let workspace = root.canonical().to_path_buf();
         let sandbox_temp = workspace.join("sandbox-tmp");
-        fs::create_dir_all(&sandbox_temp).map_err(|error| error.to_string())?;
-        mark_low_integrity_dir(&sandbox_temp).map_err(|error| error.to_string())?;
+        // Startup must remain available even when the storage directory cannot
+        // carry a Low mandatory label. The error is retried on each launch.
+        let _ = prepare_sandbox_directory(&sandbox_temp);
         Ok(Self {
             connection: Mutex::new(connection),
             cancellations: Mutex::new(HashMap::new()),
@@ -267,6 +268,7 @@ impl McpClient {
         workspace: &Path,
         sandbox_temp: &Path,
     ) -> Result<Self, String> {
+        prepare_sandbox_directory(sandbox_temp)?;
         let mut process = ManagedProcess::spawn(&ProcessSpec {
             program: PathBuf::from(command),
             args: args.to_vec(),
@@ -612,5 +614,14 @@ mod tests {
             receive_mcp_line(&responses, Duration::from_secs(5), &cancellation).unwrap_err();
         assert!(error.contains("cancelled by user"));
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn unavailable_sandbox_does_not_abort_mcp_service_startup() {
+        let directory = tempdir().unwrap();
+        let root = directory.path().join("data");
+        Database::open(&root.join("metadata/uaw.db")).unwrap();
+        std::fs::write(root.join("sandbox-tmp"), b"not a directory").unwrap();
+        McpService::open(&root).expect("MCP service still opens");
     }
 }
