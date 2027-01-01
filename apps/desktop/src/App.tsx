@@ -494,7 +494,6 @@ function App() {
   const [cloudPreset, setCloudPreset] = useState("openai");
   const [cloudKey, setCloudKey] = useState("");
   const [cloudModel, setCloudModel] = useState("");
-  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [splashPhase, setSplashPhase] = useState<SplashPhase>("visible");
   const selectedIdRef = useRef<number | null>(null);
   const backupOperationRef = useRef<string | null>(null);
@@ -2204,35 +2203,6 @@ function App() {
     finally { setWizardBusy(null); }
   }
 
-  async function copyText(id: string, text: string) {
-    let ok = false;
-    try {
-      if (navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(text);
-        ok = true;
-      }
-    } catch { ok = false; }
-    if (!ok) {
-      try {
-        const area = document.createElement("textarea");
-        area.value = text;
-        area.setAttribute("readonly", "");
-        area.style.position = "fixed";
-        area.style.opacity = "0";
-        document.body.appendChild(area);
-        area.select();
-        ok = document.execCommand("copy");
-        document.body.removeChild(area);
-      } catch { ok = false; }
-    }
-    if (ok) {
-      setCopiedId(id);
-      window.setTimeout(() => setCopiedId((current) => (current === id ? null : current)), 1800);
-    } else {
-      setError(t("msg.copyFailed"));
-    }
-  }
-
   function recommendedVariant(comp: ComponentSpec): string {
     if (comp.id !== "comfyui") return comp.variants[0].id;
     const gpus = hardware?.gpus ?? [];
@@ -3583,16 +3553,18 @@ function App() {
             <h2 id="support-title">{t("support.title")}</h2>
             <p>{t("support.intro")}</p>
             <div className="support-grid">
-              {SUPPORT.methods.map((method) => (
-                <article className="support-card" key={method.id}>
-                  <strong>{["contact", "card", "sbp", "crypto"].includes(method.id) ? t("support." + method.id) : method.title}</strong>
-                  {method.details ? (
-                    <>
-                      <code>{method.details}</code>
-                      <button className="secondary" onClick={() => void copyText(method.id, method.details)}>{copiedId === method.id ? t("common.copied") : t("common.copy")}</button>
-                    </>
-                  ) : <span className="muted">{method.id === "crypto" ? t("support.emptyWallet") : t("support.emptyRequisites")}</span>}
-                  {method.details && method.hint ? <small>{method.id === "contact" ? t("support.contactHint") : method.hint}</small> : null}
+              {SUPPORT.contacts.map((contact) => (
+                <article className="support-card" key={contact.id}>
+                  <strong>{t("support." + contact.id)}</strong>
+                  <a
+                    className="support-link"
+                    href={contact.href}
+                    target={contact.href.startsWith("http") ? "_blank" : undefined}
+                    rel={contact.href.startsWith("http") ? "noreferrer" : undefined}
+                  >
+                    {contact.value}
+                  </a>
+                  <small>{t("support." + contact.id + "Hint")}</small>
                 </article>
               ))}
             </div>

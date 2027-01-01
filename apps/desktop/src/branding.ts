@@ -1,10 +1,10 @@
 /**
  * Единый файл для настройки бренда UAW.
- * Здесь меняются контакты автора и реквизиты для поддержки проекта.
+ * Здесь меняются контакты автора и способы связи по проекту.
  */
 
 export type ContactLink = { label: string; value: string; href?: string };
-export type SupportMethod = { id: string; title: string; details: string; hint?: string };
+export type SupportContact = { id: "email" | "telegram"; value: string; href: string };
 
 export const APP_INFO = {
   name: "UAW",
@@ -23,16 +23,9 @@ export const APP_INFO = {
 };
 
 export const SUPPORT = {
-  title: "Поддержать проект",
-  intro:
-    "UAW бесплатна и развивается благодаря сообществу. Если программа оказалась полезной, вы можете поддержать разработку удобным способом — спасибо!",
-  methods: [
-    // Чтобы включить способ поддержки, впишите реквизиты в details.
-    // Пустое поле оставляет плашку с нейтральной подсказкой.
-    { id: "contact", title: "Написать автору", details: "e1askphoto@yandex.ru", hint: "Вопросы, отзывы и предложения" },
-    { id: "card", title: "Перевод на карту", details: "", hint: "" },
-    { id: "sbp", title: "СБП по номеру телефона", details: "", hint: "" },
-    { id: "crypto", title: "USDT (TRC-20)", details: "", hint: "" },
-  ] as SupportMethod[],
+  contacts: [
+    { id: "email", value: "e1askphoto@yandex.ru", href: "mailto:e1askphoto@yandex.ru" },
+    { id: "telegram", value: "t.me/elaskphoto", href: "https://t.me/elaskphoto" },
+  ] as SupportContact[],
 };
 
