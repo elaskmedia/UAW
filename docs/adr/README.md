@@ -44,3 +44,4 @@
 - [ADR-042](ADR-042-windows-1-0-limits.md) — окончательные ограничения Windows 11 1.0 по открытым пунктам этапа 3.
 - [ADR-043](ADR-043-in-app-install-acestep-and-cadquery.md) — установка ACE-Step 1.5 с весами и среды CadQuery/trimesh из интерфейса UAW, снимает ограничения ADR-042 на ручную подготовку.
 - [ADR-044](ADR-044-remove-offline-pack.md) — удаление офлайн-пакета (`.uawpack`) и офлайн-комплекта из продукта; отменяет ADR-029.
+- [ADR-045](ADR-045-public-release-channel.md) — публичный канал выпусков, открытая бета 1.0.1 как последний GitHub Release и проверка публичного HTTPS-обновления.

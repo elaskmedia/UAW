@@ -43,7 +43,9 @@ jobs:
             throw "Release notes file is missing: $notesPath"
           }
           if ($channel -eq "openBeta") {
-            $prerelease = "true"
+            # GitHub releases/latest ignores pre-releases, which breaks the built-in updater URL.
+            # Open beta is published as the latest normal release; its title, notes and manifest still say beta.
+            $prerelease = "false"
             $title = "UAW $version — открытая бета"
             $notes = "UAW $version — открытая бета для Windows 11 x64. Возможны ошибки и несовместимые изменения до стабилизации. Сохраняйте резервные копии и сообщайте о проблемах."
           } elseif ($channel -eq "stable") {
