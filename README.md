@@ -1,5 +1,5 @@
-<p align="center"><img src="docs/images/banner.png" width="100%" alt="UAW — Universal AI Workstation: локальные и облачные модели, документы и мастерская в одном окне"></p>
-<h1 align="center">UAW — Universal AI Workstation</h1>
+<p align="center"><img src="docs/images/banner.png" width="100%" alt="UAW - Local AI: локальные и облачные модели, документы и мастерская в одном окне"></p>
+<h1 align="center">UAW - Local AI</h1>
 <p align="center">Бесплатная персональная AI-студия для Windows 11: чат с локальными и облачными моделями, документы, изображения, музыка, видео и 3D в одном окне.</p>
 <p align="center"><a href="https://github.com/elaskmedia/UAW/releases/latest">Скачать</a> · <a href="docs/USER_GUIDE.md">Руководство</a> · <a href="CHANGELOG.md">Что нового</a> · <a href="docs/PLANS.md">Планы обновлений</a></p>
 
