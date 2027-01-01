@@ -29,7 +29,9 @@ use uaw_core::engine_supervisor::{
     EngineCheck, EngineLifecycle, EngineRuntimeStatus, EngineSupervisor,
 };
 use uaw_core::external_engines::{ExternalEngineService, ModelConvertInput};
-use uaw_core::hardware::{detect_engines_with_root, detect_hardware, EngineStatus, HardwareReport};
+use uaw_core::hardware::{
+    detect_engines_with_root, detect_hardware, refresh_hardware, EngineStatus, HardwareReport,
+};
 use uaw_core::hardware_profile::{
     load_selected_profile, recommend_hardware_profile, save_selected_profile, HardwareProfile,
     HardwareSetupView,
@@ -987,10 +989,19 @@ async fn p4_hardware() -> Result<HardwareReport, String> {
 }
 
 #[tauri::command]
-async fn p4_hardware_setup(state: State<'_, DesktopState>) -> Result<HardwareSetupView, String> {
-    let hardware = tauri::async_runtime::spawn_blocking(detect_hardware)
-        .await
-        .map_err(|error| format!("hardware worker failed: {error}"))?;
+async fn p4_hardware_setup(
+    state: State<'_, DesktopState>,
+    refresh: Option<bool>,
+) -> Result<HardwareSetupView, String> {
+    let hardware = tauri::async_runtime::spawn_blocking(move || {
+        if refresh.unwrap_or(false) {
+            refresh_hardware()
+        } else {
+            detect_hardware()
+        }
+    })
+    .await
+    .map_err(|error| format!("hardware worker failed: {error}"))?;
     let selected_profile = {
         let application = state
             .core

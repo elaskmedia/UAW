@@ -1825,7 +1825,7 @@ function App() {
   async function loadHardware() {
     setBusyAction("hardware"); setError(null);
     try {
-      const setup = await invoke<HardwareSetupView>("p4_hardware_setup");
+      const setup = await invoke<HardwareSetupView>("p4_hardware_setup", { refresh: true });
       setHardware(setup.hardware);
       setHardwareAdvice(setup.advice);
       setSelectedHardwareProfile(setup.selected_profile);
@@ -2217,10 +2217,10 @@ function App() {
     try {
       const status = await invoke<AppUpdateStatus>("p10_app_update_check");
       setAppUpdateStatus(status);
-      if (status.available_version) {
-        notify("update", t("appUpdate.availableTitle"), t("appUpdate.availableText", { version: status.available_version }));
-      } else if (status.last_error) {
+      if (status.last_error) {
         notify("error", t("appUpdate.checkFailedTitle"), t(appUpdateErrorKey(status.last_error)));
+      } else if (status.available_version) {
+        notify("update", t("appUpdate.availableTitle"), t("appUpdate.availableText", { version: status.available_version }));
       } else {
         notify("success", t("appUpdate.upToDateTitle"), t("appUpdate.upToDateText"));
       }
@@ -2890,21 +2890,26 @@ function App() {
                           ? t("appUpdate.progressBytes", { downloaded: formatSize(appUpdateProgress.downloaded_bytes), total: formatSize(appUpdateProgress.total_bytes) })
                           : t("appUpdate.downloadingUnknown", { downloaded: formatSize(appUpdateProgress.downloaded_bytes) })}</small>
                     </div>
-                  ) : appUpdateStatus?.available_version ? (
-                    <div className="app-update-available">
-                      <p><strong>{t("appUpdate.available", { version: appUpdateStatus.available_version })}</strong></p>
-                      {appUpdateStatus.notes ? <div className="app-update-notes"><span className="muted small">{t("appUpdate.notes")}</span><p>{appUpdateStatus.notes}</p></div> : null}
-                      <div className="form-actions">
-                        <button className="primary" type="button" disabled={busyAction !== null} onClick={() => void installAppUpdate()}>
-                          {busyAction === "app-update-install" ? t("appUpdate.installing") : t("appUpdate.install")}
-                        </button>
-                      </div>
-                      <p className="muted small">{t("appUpdate.keepData")}</p>
-                    </div>
-                  ) : appUpdateStatus?.last_error ? (
-                    <p className="muted small" role="alert">{t(appUpdateErrorKey(appUpdateStatus.last_error))}</p>
                   ) : (
-                    <p className="muted small">{appUpdateStatus?.checked_at_unix_ms ? t("appUpdate.upToDate") : t("appUpdate.idle")}</p>
+                    <>
+                      {appUpdateStatus?.last_error ? (
+                        <p className="muted small" role="alert">{t(appUpdateErrorKey(appUpdateStatus.last_error))}</p>
+                      ) : null}
+                      {appUpdateStatus?.last_error === "signature" ? null : appUpdateStatus?.available_version ? (
+                        <div className="app-update-available">
+                          <p><strong>{t("appUpdate.available", { version: appUpdateStatus.available_version })}</strong></p>
+                          {appUpdateStatus.notes ? <div className="app-update-notes"><span className="muted small">{t("appUpdate.notes")}</span><p>{appUpdateStatus.notes}</p></div> : null}
+                          <div className="form-actions">
+                            <button className="primary" type="button" disabled={busyAction !== null} onClick={() => void installAppUpdate()}>
+                              {busyAction === "app-update-install" ? t("appUpdate.installing") : t("appUpdate.install")}
+                            </button>
+                          </div>
+                          <p className="muted small">{t("appUpdate.keepData")}</p>
+                        </div>
+                      ) : appUpdateStatus?.last_error ? null : (
+                        <p className="muted small">{appUpdateStatus?.checked_at_unix_ms ? t("appUpdate.upToDate") : t("appUpdate.idle")}</p>
+                      )}
+                    </>
                   )}
                   {appUpdateStatus?.checked_at_unix_ms && !appUpdateProgress ? (
                     <p className="muted small">{t("appUpdate.lastChecked")}: {new Date(appUpdateStatus.checked_at_unix_ms).toLocaleString(localeTag, { dateStyle: "medium", timeStyle: "short" })}</p>

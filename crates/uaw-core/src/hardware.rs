@@ -1,8 +1,13 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 const GIB: f64 = 1_073_741_824.0;
+
+/// How long a hardware probe result is reused before the system is queried again.
+pub const HARDWARE_CACHE_TTL: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -86,7 +91,76 @@ pub struct EngineStatus {
     pub detail: String,
 }
 
+#[derive(Default)]
+struct HardwareCache {
+    report: Option<HardwareReport>,
+    captured_at: Option<Instant>,
+}
+
+impl HardwareCache {
+    fn fresh_report(&self, now: Instant, ttl: Duration) -> Option<HardwareReport> {
+        let captured_at = self.captured_at?;
+        if now.saturating_duration_since(captured_at) < ttl {
+            self.report.clone()
+        } else {
+            None
+        }
+    }
+}
+
+static HARDWARE_CACHE: Mutex<HardwareCache> = Mutex::new(HardwareCache {
+    report: None,
+    captured_at: None,
+});
+
+fn cached_hardware(
+    cache: &Mutex<HardwareCache>,
+    ttl: Duration,
+    refresh: bool,
+    now: Instant,
+    probe: impl FnOnce() -> HardwareReport,
+) -> HardwareReport {
+    // The lock is held while probing, so concurrent callers wait for one PowerShell
+    // launch and then receive its result instead of starting their own.
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !refresh {
+        if let Some(report) = cache.fresh_report(now, ttl) {
+            return report;
+        }
+    }
+    let report = probe();
+    cache.report = Some(report.clone());
+    cache.captured_at = Some(now);
+    report
+}
+
+/// Probes the hardware and reuses the last result for [`HARDWARE_CACHE_TTL`].
+/// The report contains the free RAM and disk space measured at probe time.
 pub fn detect_hardware() -> HardwareReport {
+    cached_hardware(
+        &HARDWARE_CACHE,
+        HARDWARE_CACHE_TTL,
+        false,
+        Instant::now(),
+        detect_hardware_uncached,
+    )
+}
+
+/// Probes the hardware again, ignoring the cached result. Used for an explicit
+/// refresh requested by the user; the fresh result replaces the cached one.
+pub fn refresh_hardware() -> HardwareReport {
+    cached_hardware(
+        &HARDWARE_CACHE,
+        HARDWARE_CACHE_TTL,
+        true,
+        Instant::now(),
+        detect_hardware_uncached,
+    )
+}
+
+fn detect_hardware_uncached() -> HardwareReport {
     #[cfg(windows)]
     {
         detect_windows_hardware()
@@ -1254,5 +1328,52 @@ mod tests {
         );
         assert_eq!(report.gpus.len(), 2);
         assert!(report.gpus.iter().all(|gpu| gpu.kind == GpuKind::Unknown));
+    }
+
+    #[test]
+    fn hardware_probe_is_cached_for_the_ttl_and_explicit_refresh_bypasses_it() {
+        use std::cell::Cell;
+
+        fn probe_report(label: &str) -> HardwareReport {
+            let mut report = fallback_hardware(Vec::new());
+            report.os_name = label.to_owned();
+            report
+        }
+
+        let cache = Mutex::new(HardwareCache::default());
+        let ttl = Duration::from_secs(300);
+        let t0 = Instant::now();
+        let probes = Cell::new(0);
+        let probe = |label: &str| {
+            probes.set(probes.get() + 1);
+            probe_report(label)
+        };
+
+        let first = cached_hardware(&cache, ttl, false, t0, || probe("first"));
+        let reused = cached_hardware(&cache, ttl, false, t0 + Duration::from_secs(299), || {
+            probe("second")
+        });
+        assert_eq!(probes.get(), 1);
+        assert_eq!(first.os_name, "first");
+        assert_eq!(reused.os_name, "first");
+
+        let expired = cached_hardware(&cache, ttl, false, t0 + Duration::from_secs(300), || {
+            probe("third")
+        });
+        assert_eq!(probes.get(), 2);
+        assert_eq!(expired.os_name, "third");
+
+        let refreshed = cached_hardware(&cache, ttl, true, t0 + Duration::from_secs(301), || {
+            probe("fourth")
+        });
+        assert_eq!(probes.get(), 3);
+        assert_eq!(refreshed.os_name, "fourth");
+
+        let reused_after_refresh =
+            cached_hardware(&cache, ttl, false, t0 + Duration::from_secs(302), || {
+                probe("fifth")
+            });
+        assert_eq!(probes.get(), 3);
+        assert_eq!(reused_after_refresh.os_name, "fourth");
     }
 }

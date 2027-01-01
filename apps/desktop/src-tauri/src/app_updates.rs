@@ -41,6 +41,19 @@ impl AppUpdateStatus {
             last_error: None,
         }
     }
+
+    /// Records a failed check, download or installation as a stable UI code.
+    /// A rejected signature also withdraws the offered version: it came from a
+    /// manifest whose package failed verification, so the panel must not present
+    /// that version as available any more.
+    fn record_failure(&mut self, detail: &str) {
+        let code = error_code(detail);
+        self.last_error = Some(code.to_owned());
+        if code == "signature" {
+            self.available_version = None;
+            self.notes = None;
+        }
+    }
 }
 
 fn now_unix_ms() -> u64 {
@@ -201,7 +214,7 @@ pub async fn install(app: &AppHandle, root: &Path) -> Result<(), String> {
     let source_url = source_text();
     let mut update_status = AppUpdateStatus::idle(current_version, source_url);
     let update = check_once(app).await.inspect_err(|detail| {
-        update_status.last_error = Some(error_code(detail).to_owned());
+        update_status.record_failure(detail);
         let _ = store_status(root, &update_status);
     })?;
     let Some(update) = update else {
@@ -229,7 +242,7 @@ pub async fn install(app: &AppHandle, root: &Path) -> Result<(), String> {
         .await
         .map_err(|error| {
             let detail = error.to_string();
-            update_status.last_error = Some(error_code(&detail).to_owned());
+            update_status.record_failure(&detail);
             let _ = store_status(root, &update_status);
             detail
         })?;
@@ -242,7 +255,7 @@ pub async fn install(app: &AppHandle, root: &Path) -> Result<(), String> {
     );
     update.install(bytes).map_err(|error| {
         let detail = error.to_string();
-        update_status.last_error = Some(error_code(&detail).to_owned());
+        update_status.record_failure(&detail);
         let _ = store_status(root, &update_status);
         detail
     })
@@ -279,6 +292,37 @@ mod tests {
         );
         assert_eq!(error_code("network request failed with 404"), "network");
         assert_eq!(error_code("unexpected archive"), "invalid");
+    }
+
+    fn offered_status() -> AppUpdateStatus {
+        let mut status = AppUpdateStatus::idle(
+            "1.0.1".to_owned(),
+            "https://example.com/latest.json".to_owned(),
+        );
+        status.checked_at_unix_ms = Some(1);
+        status.available_version = Some("9.9.9".to_owned());
+        status.notes = Some("substituted manifest".to_owned());
+        status
+    }
+
+    #[test]
+    fn rejected_signature_withdraws_the_offered_version_from_the_panel_status() {
+        let mut status = offered_status();
+        status.record_failure(
+            "The update was signed for version 0.1.1 but the update endpoint announced version 0.1.2.",
+        );
+        assert_eq!(status.last_error.as_deref(), Some("signature"));
+        assert_eq!(status.available_version, None);
+        assert_eq!(status.notes, None);
+    }
+
+    #[test]
+    fn download_failure_keeps_the_verified_offer_for_a_retry() {
+        let mut status = offered_status();
+        status.record_failure("network request failed with 404");
+        assert_eq!(status.last_error.as_deref(), Some("network"));
+        assert_eq!(status.available_version.as_deref(), Some("9.9.9"));
+        assert_eq!(status.notes.as_deref(), Some("substituted manifest"));
     }
 
     #[test]
