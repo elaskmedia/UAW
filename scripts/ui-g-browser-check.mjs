@@ -110,11 +110,11 @@ const mockSource = `
     { id: 2, name: "OpenAI", mode: "cloud", kind: "openai_compatible", base_url: "https://api.openai.com/v1", default_model: "gpt-4.1-mini", enabled: true, has_api_key: true },
   ];
   const conversations = [
-    { id: 1, title: "Проверка интерфейса UAW", mode: "local", provider_id: 1, provider_name: "Ollama Local", model: "qwen2.5:7b", system_prompt: "", temperature: 0.7, max_tokens: 2048, updated_at_unix_ms: now },
+    { id: 1, title: "Идея зимней открытки", mode: "local", provider_id: 1, provider_name: "Ollama Local", model: "qwen2.5:7b", system_prompt: "", temperature: 0.7, max_tokens: 2048, updated_at_unix_ms: now },
   ];
   const messages = [
-    { id: 1, conversation_id: 1, role: "user", content: "Проверьте новый интерфейс и покажите, что изменилось.", status: "complete", error: null, created_at_unix_ms: now - 2000 },
-    { id: 2, conversation_id: 1, role: "assistant", content: "Готово. Композер объединён в одну панель, а навигация и верхняя строка оформлены как плавающие острова.", status: "complete", error: null, created_at_unix_ms: now - 1000 },
+    { id: 1, conversation_id: 1, role: "user", content: "Придумай идею зимней открытки и опиши, что на ней будет.", status: "complete", error: null, created_at_unix_ms: now - 2000 },
+    { id: 2, conversation_id: 1, role: "assistant", content: "На открытке — домик у заснеженного озера, тёплый свет в окнах и большое зимнее небо. Внизу можно добавить короткое пожелание.", status: "complete", error: null, created_at_unix_ms: now - 1000 },
   ];
   const tasks = [
     { id: 7, goal: "Подготовить сводку по проекту", status: "running", plan: { steps: [{ title: "Собрать данные" }] }, result: null, error: null, mode: "local", provider_id: 1, recovery_count: 0, recovery_pending: false, checkpoints: [], created_at_unix_ms: now - 5000, updated_at_unix_ms: now - 500 },
@@ -167,7 +167,7 @@ const mockSource = `
     setLocation(value) { storageLocation = value; },
     setJournal(value) { storageMigrationJournal = value; },
   };
-  let appUpdateStatus = { schema_version: 1, current_version: "1.0.0", source_url: "https://github.com/elaskmedia/UAW/releases/latest/download/latest.json", checked_at_unix_ms: null, available_version: null, notes: null, last_error: null };
+  let appUpdateStatus = { schema_version: 1, current_version: "1.0.1", source_url: "https://github.com/elaskmedia/UAW/releases/latest/download/latest.json", checked_at_unix_ms: null, available_version: null, notes: null, last_error: null };
   const cad = {
     engines: [
       { id: "blender", name: "Blender", role: "Конвертация STL, OBJ и GLB в изолированном процессе", license: "GPL-3.0", required_version: "4.5.12", installed: true, compatible: true, version: "4.5.12", detail: "Blender 4.5.12 готов: конвертация выполняется в restricted-песочнице.", executable: "C:\\\\Users\\\\mock\\\\UAW\\\\engines\\\\blender\\\\blender.exe" },
@@ -720,7 +720,7 @@ try {
   await reload();
   await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.includes('Настройки'))?.click()");
   await waitFor("Boolean(document.querySelector('.update-panel .app-update-group'))");
-  check(await evaluate("Boolean(document.querySelector('.update-panel')?.textContent?.includes('Установленная версия: 1.0.0')) && Boolean(document.querySelector('.update-panel')?.textContent?.includes('Открытая бета')) && Boolean(document.querySelector('.update-panel')?.textContent?.includes('Проверка ещё не выполнялась'))"), "P10 app update panel did not show the current version, open-beta label and idle state.");
+  check(await evaluate("Boolean(document.querySelector('.update-panel')?.textContent?.includes('Установленная версия: 1.0.1')) && Boolean(document.querySelector('.update-panel')?.textContent?.includes('Открытая бета')) && Boolean(document.querySelector('.update-panel')?.textContent?.includes('Проверка ещё не выполнялась'))"), "P10 app update panel did not show the current version, open-beta label and idle state.");
   await evaluate("Array.from(document.querySelectorAll('.app-update-group button')).find((button) => button.textContent?.includes('Проверить приложение'))?.click()");
   await waitFor("Boolean(document.querySelector('.app-update-available'))");
   check(await evaluate("document.querySelector('.app-update-available')?.textContent?.includes('Доступна версия 0.2.0') && document.querySelector('.app-update-available')?.textContent?.includes('Подписанное обновление') && Boolean(Array.from(document.querySelectorAll('.app-update-available button')).find((button) => button.textContent?.includes('Скачать и установить')))"), "P10 app update panel did not render the available release, notes and install action.");
@@ -732,7 +732,7 @@ try {
 
   await evaluate("Array.from(document.querySelectorAll('.sidebar-foot-btn')).find((button) => button.textContent?.includes('О программе'))?.click()");
   await waitFor("Boolean(document.querySelector('#about-title'))");
-  check(await evaluate("Boolean(document.querySelector('.about-head')?.textContent?.includes('версия 1.0.0')) && Boolean(document.querySelector('.about-head')?.textContent?.includes('Открытая бета'))"), "About dialog did not show version 1.0.0 with the open-beta label.");
+  check(await evaluate("Boolean(document.querySelector('.about-head')?.textContent?.includes('версия 1.0.1')) && Boolean(document.querySelector('.about-head')?.textContent?.includes('Открытая бета'))"), "About dialog did not show version 1.0.1 with the open-beta label.");
   await evaluate("document.querySelector('.modal-close')?.click()");
 
   await setStorage({ "uaw-theme": "dark" });
