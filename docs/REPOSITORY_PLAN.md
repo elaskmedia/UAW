@@ -141,7 +141,7 @@ UniversalAIWorkstation/
 │   ├── SRS.md
 │   ├── ARCHITECTURE.md
 │   ├── REPOSITORY_PLAN.md
-│   ├── ROADMAP.md
+│   ├── PLANS.md
 │   ├── SECURITY.md
 │   ├── INSTALLER.md
 │   ├── CONTRIBUTING.md
