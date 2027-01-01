@@ -784,6 +784,7 @@ function Read-UawCim([string]$ClassName, [string]$Filter = '') {
         command: &mut Command,
         timeout: Duration,
     ) -> Result<Output, String> {
+        crate::process::hide_console_window(command);
         let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

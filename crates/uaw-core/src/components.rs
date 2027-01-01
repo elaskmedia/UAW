@@ -260,11 +260,14 @@ fn extract_7z(archive_path: &Path, destination: &Path) -> Result<(), String> {
         .map(|root| PathBuf::from(root).join("System32").join("tar.exe"))
         .filter(|path| path.is_file())
         .unwrap_or_else(|| PathBuf::from("tar.exe"));
-    let status = Command::new(&tar)
+    let mut command = Command::new(&tar);
+    command
         .arg("-xf")
         .arg(archive_path)
         .arg("-C")
-        .arg(destination)
+        .arg(destination);
+    crate::process::hide_console_window(&mut command);
+    let status = command
         .status()
         .map_err(|error| format!("cannot start tar.exe: {error}"))?;
     if !status.success() {

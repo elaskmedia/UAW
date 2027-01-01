@@ -580,8 +580,10 @@ pub fn install_ollama<F: FnMut(InstallProgress)>(
         return Err(error);
     }
     progress("install", bytes, Some(bytes), "Установка Ollama");
-    let status = Command::new(&target)
-        .args(["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES", "/SP-"])
+    let mut command = Command::new(&target);
+    command.args(["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES", "/SP-"]);
+    crate::process::hide_console_window(&mut command);
+    let status = command
         .status()
         .map_err(|error| format!("cannot start Ollama installer: {error}"))?;
     if !status.success() {
