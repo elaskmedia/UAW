@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "./i18n";
+import { ErrorActions } from "./diagnostics";
 
 export type LocalModelKind = "image" | "video" | "music" | "cad" | "text";
 
@@ -204,7 +205,7 @@ export function LocalModelsPanel({ kind, controller, allowImport = false, compac
           <button type="button" className="secondary" onClick={() => void controller.scan()} disabled={busy !== null}>{busy === "scan" ? t("localModels.scanning") : t("localModels.refresh")}</button>
         </div>
       </div>
-      {error ? <div className="notice error" role="alert">{error}</div> : null}
+      {error ? <div className="notice error" role="alert">{error}<ErrorActions seed={{ code: "local_models.error", message: error, component: "local-models", task_stage: "models" }} /></div> : null}
       {location?.directories.length ? (
         <div className="local-models-paths">
           {location.directories.map((directory) => (
@@ -234,7 +235,7 @@ export function LocalModelsPanel({ kind, controller, allowImport = false, compac
                 {model.verified_at_unix_ms ? <span>{t("localModels.checkedAt", { date: new Date(model.verified_at_unix_ms).toLocaleString(localeTag) })}</span> : null}
                 {model.files.length > 1 ? <span>{t("localModels.fileCount", { count: model.files.length })}</span> : null}
               </div>
-              {model.reason ? <p className="music-job-error" role="status">{model.reason}</p> : null}
+              {model.reason ? <div className="music-job-error" role="status">{model.reason}<ErrorActions seed={{ code: "local_models.incompatible", message: model.reason, component: "local-models", task_stage: "models" }} /></div> : null}
               {model.files.length > 1 ? (
                 <details className="music-advanced">
                   <summary>{t("localModels.files")}</summary>

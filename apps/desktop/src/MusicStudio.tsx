@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useI18n } from "./i18n";
+import { ErrorActions } from "./diagnostics";
 import { LocalModelsPanel, useLocalModels } from "./LocalModels";
 import { RuntimeSetupControls, useRuntimeSetup } from "./RuntimeSetup";
 import { Select } from "./Select";
@@ -278,7 +279,7 @@ export function MusicStudio({ embedded = false, instrumentalOnly = false }: { em
         <div><h2>{t("music.title")}</h2><p>{t("music.subtitle")}</p></div>
         <span className="badge local">{t("music.localBadge")}</span>
       </div>
-      {error ? <div className="notice error" role="alert">{error}</div> : null}
+      {error ? <div className="notice error" role="alert">{error}<ErrorActions seed={{ code: "music.error", message: error, component: "acestep", task_stage: "music", engine_name: "ACE-Step" }} /></div> : null}
       {notice ? <div className="notice" role="status">{notice}</div> : null}
 
       <div className="music-grid">
@@ -376,7 +377,7 @@ export function MusicStudio({ embedded = false, instrumentalOnly = false }: { em
                 <span>{t("music.seedValue", { seed: job.parameters.seed })}</span>
                 <span>{t("music.stepsValue", { steps: job.parameters.steps })}</span>
               </div>
-              {job.error ? <p className="music-job-error" role="status">{job.error}</p> : null}
+              {job.error ? <div className="music-job-error" role="status">{job.error}<ErrorActions seed={{ code: "music.job_failed", message: job.error, component: "acestep", task_stage: "music", engine_name: "ACE-Step", engine_status: job.status }} /></div> : null}
               {job.status === "completed" && job.outputs?.wav ? <div className="music-job-result">
                 <dl className="music-provenance">
                   <div><dt>{t("music.modelLabel")}</dt><dd>{String(provenance.dit_model ?? "acestep-v15-turbo")}</dd></div>

@@ -21,6 +21,10 @@ use uaw_core::comfy::{ComfyJobView, ComfyService};
 use uaw_core::components::{
     component_states, manage_component, ComponentInstallResult, ComponentSpec, ComponentState,
 };
+use uaw_core::diagnostics::{
+    build_bundle, save_visible_error, system_readiness, DiagnosticBundle, DiagnosticInput,
+    DiagnosticSaved, SystemCheck,
+};
 use uaw_core::documents::{
     ConvertDocumentInput, CreateDocumentInput, DocumentContent, DocumentHistoryEntry, DocumentInfo,
     DocumentService, RestoreDocumentInput, SaveDocumentInput,
@@ -563,6 +567,63 @@ fn p0_health(state: State<'_, DesktopState>) -> Result<serde_json::Value, String
         .lock()
         .map_err(|_| "Core state is unavailable".to_owned())?;
     application.health()
+}
+
+fn diagnostics_context(
+    state: &DesktopState,
+) -> Result<(std::path::PathBuf, uaw_core::logging::StructuredLogger), String> {
+    let core = state
+        .core
+        .lock()
+        .map_err(|_| "Core state is unavailable".to_owned())?;
+    Ok((core.storage_root().to_path_buf(), core.logger()))
+}
+
+#[tauri::command]
+async fn diagnostics_preview(
+    state: State<'_, DesktopState>,
+    input: DiagnosticInput,
+) -> Result<DiagnosticBundle, String> {
+    let (root, logger) = diagnostics_context(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let hardware = input
+            .include_hardware
+            .unwrap_or(true)
+            .then(uaw_core::diagnostics::hardware_snapshot);
+        Ok(build_bundle(
+            &root,
+            &input,
+            &logger.secrets_snapshot(),
+            hardware.as_ref(),
+        ))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn diagnostics_capture_error(
+    state: State<'_, DesktopState>,
+    input: DiagnosticInput,
+) -> Result<DiagnosticSaved, String> {
+    let (root, logger) = diagnostics_context(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let hardware = input
+            .include_hardware
+            .unwrap_or(true)
+            .then(uaw_core::diagnostics::hardware_snapshot);
+        save_visible_error(&root, &input, &logger, hardware.as_ref())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn diagnostics_save(
+    state: State<'_, DesktopState>,
+    input: DiagnosticInput,
+) -> Result<DiagnosticSaved, String> {
+    diagnostics_capture_error(state, input).await
 }
 
 #[tauri::command]
@@ -1129,6 +1190,23 @@ async fn p4_setup_health(state: State<'_, DesktopState>) -> Result<Vec<SetupHeal
     tauri::async_runtime::spawn_blocking(move || setup_health_checks(&storage_root))
         .await
         .map_err(|error| format!("setup health worker failed: {error}"))
+}
+
+#[tauri::command]
+async fn diagnostics_system_check(state: State<'_, DesktopState>) -> Result<SystemCheck, String> {
+    let storage_root = desktop_storage_root(&state)?;
+    let hardware = tauri::async_runtime::spawn_blocking(refresh_hardware)
+        .await
+        .map_err(|error| format!("hardware worker failed: {error}"))?;
+    let profile = resolve_setup_profile(&state, &hardware, None)?;
+    let worker_root = storage_root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let setup = build_setup_plan(&worker_root, &hardware, profile);
+        let health = setup_health_checks(&worker_root);
+        system_readiness(&hardware, &worker_root, &setup, &health)
+    })
+    .await
+    .map_err(|error| format!("system check worker failed: {error}"))
 }
 
 #[tauri::command]
@@ -2221,13 +2299,34 @@ pub fn run() {
             }
             let application = P0Application::start()
                 .map_err(|error| std::io::Error::other(format!("cannot start core: {error}")))?;
+            let diagnostics_root = application.storage_root().to_path_buf();
+            let previous_panic_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                let payload = if let Some(text) = info.payload().downcast_ref::<&str>() {
+                    (*text).to_owned()
+                } else if let Some(text) = info.payload().downcast_ref::<String>() {
+                    text.clone()
+                } else {
+                    "Rust panic without a text payload".to_owned()
+                };
+                let location = info
+                    .location()
+                    .map(|place| format!("{}:{}:{}", place.file(), place.line(), place.column()));
+                uaw_core::diagnostics::capture_panic(
+                    &diagnostics_root,
+                    &payload,
+                    location.as_deref(),
+                );
+                previous_panic_hook(info);
+            }));
             uaw_core::ollama_setup::set_models_dir(Some(
                 uaw_core::storage_migration::ollama_models_dir(application.storage_root()),
             ));
             let p1 = Arc::new(
-                P1Service::open(application.storage_root()).map_err(|error| {
-                    std::io::Error::other(format!("cannot open P1 service: {error}"))
-                })?,
+                P1Service::open_with_logger(application.storage_root(), application.logger())
+                    .map_err(|error| {
+                        std::io::Error::other(format!("cannot open P1 service: {error}"))
+                    })?,
             );
             let tools = Arc::new(ToolGateway::open(application.storage_root()).map_err(
                 |error| std::io::Error::other(format!("cannot open tool gateway: {error}")),
@@ -2410,6 +2509,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             p0_status,
             p0_health,
+            diagnostics_preview,
+            diagnostics_capture_error,
+            diagnostics_save,
+            diagnostics_system_check,
             p1_list_providers,
             p1_save_provider,
             p1_delete_provider,

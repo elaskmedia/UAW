@@ -576,6 +576,7 @@ fn safe_stderr_record(text: &str) -> (&'static str, &'static str, Value) {
         Some("ipc.invalid_json") => "ipc.invalid_json",
         Some("ipc.message_too_large") => "ipc.message_too_large",
         Some("ipc.internal_error") => "ipc.internal_error",
+        Some("runtime.unhandled_exception") => "runtime.unhandled_exception",
         Some("ipc.notification.ignored") => "ipc.notification.ignored",
         _ => "python.diagnostic",
     };
@@ -584,6 +585,12 @@ fn safe_stderr_record(text: &str) -> (&'static str, &'static str, Value) {
         if version.len() <= 32 {
             fields.insert("contract_version".to_owned(), json!(version));
         }
+    }
+    if let Some(traceback) = value.get("traceback").and_then(Value::as_str) {
+        fields.insert(
+            "traceback".to_owned(),
+            json!(traceback.chars().take(8_000).collect::<String>()),
+        );
     }
     (level, event, Value::Object(fields))
 }

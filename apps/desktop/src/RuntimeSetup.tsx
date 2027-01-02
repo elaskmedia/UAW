@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useI18n } from "./i18n";
+import { ErrorActions } from "./diagnostics";
 
 export type RuntimeSetupKind = "acestep" | "cadquery";
 
@@ -211,7 +212,7 @@ function RuntimeSetupBody({ kind, controller }: { kind: RuntimeSetupKind; contro
     return (
       <>
         <div className="card-top"><strong>{t("runtimeSetup.title." + kind)}</strong><span className="badge">{t("runtimeSetup.state.loading")}</span></div>
-        {error ? <div className="notice error" role="alert">{error}</div> : null}
+        {error ? <div className="notice error" role="alert">{error}<ErrorActions seed={{ code: "runtime.setup_error", message: error, component: "runtime", task_stage: "setup" }} /></div> : null}
       </>
     );
   }
@@ -256,7 +257,7 @@ function RuntimeSetupBody({ kind, controller }: { kind: RuntimeSetupKind; contro
           </span>
         </div>
       ) : null}
-      {error ? <div className="notice error" role="alert">{error}</div> : null}
+      {error ? <div className="notice error" role="alert">{error}<ErrorActions seed={{ code: "runtime.components_error", message: error, component: "runtime", task_stage: "setup" }} /></div> : null}
       {notice ? <div className="notice" role="status">{notice}</div> : null}
       <div className="form-actions">
         {busy ? (

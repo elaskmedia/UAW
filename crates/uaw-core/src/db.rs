@@ -221,6 +221,15 @@ pub const MIGRATIONS: &[Migration] = &[
         CREATE INDEX idx_cad_jobs_status ON cad_jobs(status, id);
     "#,
     },
+    Migration {
+        version: 10,
+        name: "managed_context_tokens",
+        sql: r#"
+        ALTER TABLE conversations ADD COLUMN context_tokens INTEGER;
+        UPDATE conversations SET context_tokens = 8192 WHERE mode = 'local';
+        CREATE INDEX idx_conversations_context ON conversations(provider_id, model);
+    "#,
+    },
 ];
 
 pub struct Database {

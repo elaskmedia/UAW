@@ -110,7 +110,7 @@ const mockSource = `
     { id: 2, name: "OpenAI", mode: "cloud", kind: "openai_compatible", base_url: "https://api.openai.com/v1", default_model: "gpt-4.1-mini", enabled: true, has_api_key: true },
   ];
   const conversations = [
-    { id: 1, title: "Идея зимней открытки", mode: "local", provider_id: 1, provider_name: "Ollama Local", model: "qwen2.5:7b", system_prompt: "", temperature: 0.7, max_tokens: 2048, updated_at_unix_ms: now },
+    { id: 1, title: "Идея зимней открытки", mode: "local", provider_id: 1, provider_name: "Ollama Local", model: "qwen2.5:7b", system_prompt: "", temperature: 0.7, max_tokens: 2048, context_tokens: 8192, updated_at_unix_ms: now },
   ];
   const messages = [
     { id: 1, conversation_id: 1, role: "user", content: "Придумай идею зимней открытки и опиши, что на ней будет.", status: "complete", error: null, created_at_unix_ms: now - 2000 },
@@ -167,7 +167,7 @@ const mockSource = `
     setLocation(value) { storageLocation = value; },
     setJournal(value) { storageMigrationJournal = value; },
   };
-  let appUpdateStatus = { schema_version: 1, current_version: "1.0.2", source_url: "https://github.com/elaskmedia/UAW/releases/latest/download/latest.json", checked_at_unix_ms: null, available_version: null, notes: null, last_error: null };
+  let appUpdateStatus = { schema_version: 1, current_version: "1.1.0", source_url: "https://github.com/elaskmedia/UAW/releases/latest/download/latest.json", checked_at_unix_ms: null, available_version: null, notes: null, last_error: null };
   let appUpdateCheckResult = null;
   window.__UAW_MOCK_APP_UPDATE__ = {
     setCheckResult(value) { appUpdateCheckResult = value; },
@@ -234,6 +234,7 @@ const mockSource = `
   };
   const localView = (kind) => ({ kind, location: localModelLocation(kind), models: localModels[kind] ?? [], scanned_at_unix_ms: now });
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__UAW_MOCK_DIAGNOSTICS__ = { lastInput: null };
   window.__TAURI_INTERNALS__ = {
     transformCallback() { return 1; },
     unregisterCallback() {},
@@ -262,6 +263,34 @@ const mockSource = `
           appUpdateStatus = { ...appUpdateStatus, checked_at_unix_ms: now, available_version: "1.0.3", notes: "Подписанное обновление с проверкой версии и безопасной установкой.", last_error: null };
           return appUpdateStatus;
         case "p10_app_update_install": return null;
+        case "diagnostics_system_check": return {
+          schema_version: 1, generated_at_unix_ms: now, status: "blocked",
+          checks: [
+            { id: "windows", label: "Windows", status: "ok", detail: "Windows 11 · x64" },
+            { id: "driver", label: "Видеодрайвер", status: "ok", detail: "Test GPU: 32.0.15.1" },
+            { id: "memory", label: "Оперативная память", status: "ok", detail: "Всего 32,0 ГиБ" },
+            { id: "storage", label: "Свободное место", status: "ok", detail: "Свободно 120,0 ГиБ" },
+            { id: "engine-ffmpeg", label: "FFmpeg", status: "blocked", detail: "Не установлен" },
+          ],
+          blockers: ["FFmpeg: Не установлен"],
+        };
+        case "diagnostics_preview":
+        case "diagnostics_capture_error":
+        case "diagnostics_save": {
+          window.__UAW_MOCK_DIAGNOSTICS__.lastInput = args?.input;
+          const report = {
+            schema_version: 1,
+            generated_at_unix_ms: now,
+            timezone_utc_offset_minutes: 0,
+            app: { version: "1.1.0", build: "browser-mock", operating_system: "Windows" },
+            error: { code: args?.input?.code ?? "ui.error", message: args?.input?.message ?? "Ошибка", component: args?.input?.component ?? "ui" },
+            system: args?.input?.include_hardware === false ? null : { os: "Windows 11", ram_bytes: 34359738368 },
+            events: args?.input?.include_logs === false ? null : [{ level: "error", component: "ui", event: args?.input?.code ?? "ui.error" }],
+          };
+          const markdown = "# Отчёт об ошибке UAW\\n\\nСхема: 1\\n\\nВерсия: 1.1.0 (сборка browser-mock)\\n\\n## Ошибка\\n\\n- Код: " + report.error.code + "\\n- Компонент: " + report.error.component + "\\n- Описание: " + report.error.message + "\\n\\n## Машиночитаемая часть (JSON)\\n\\n    " + JSON.stringify(report);
+          const bundle = { report, markdown };
+          return command === "diagnostics_save" || command === "diagnostics_capture_error" ? { ...bundle, file_name: "report-mock.json" } : bundle;
+        }
         case "p5_comfy_capability": return null;
         case "p4_comfy_engine_status": return comfyEngine;
         case "backup_take_notice": return null;
@@ -427,7 +456,7 @@ try {
   };
   const reload = async () => {
     await cdp.send("Page.navigate", { url: "http://127.0.0.1:" + pagePort + "/" });
-    await waitFor("Boolean(document.querySelector('.app-shell'))");
+    await waitFor("document.readyState === 'complete' && Boolean(document.querySelector('.app-shell'))");
     await waitFor("!document.querySelector('.splash-screen')", 9000);
     await delay(160);
   };
@@ -472,6 +501,27 @@ try {
   const baseLayout = await inspectLayout();
   check(baseLayout.documentWidth <= baseLayout.viewport[0] && baseLayout.overflow.length === 0 && baseLayout.sidebarOverflowX <= 1, "Base 1366x768 layout overflows: " + JSON.stringify(baseLayout));
   await capture("ui-g-1366-dark");
+
+  await evaluate("document.querySelector('.conversation-settings summary')?.click()");
+  await waitFor("Boolean(document.querySelector('.conversation-settings select'))");
+  check(await evaluate("(() => { const root = document.querySelector('.conversation-settings'); return root.querySelectorAll('select option').length === 7 && root.textContent.includes('Занято по оценке') && root.textContent.includes('резерв') && root.textContent.includes('токенов на ответ') && Boolean(root.querySelector('.context-meter')); })()"), "Managed context did not show fixed choices, estimated usage and reply reserve.");
+  await evaluate("document.querySelector('.conversation-settings summary')?.click()");
+  await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'B', ctrlKey: true, shiftKey: true, bubbles: true }))");
+  await waitFor("document.querySelector('.app-shell')?.classList.contains('sidebar-mode-compact')");
+  check(await evaluate("(() => { const bar = document.querySelector('.sidebar'); const nav = bar.querySelector('.sidebar-nav button'); return Math.round(bar.getBoundingClientRect().width) === 68 && getComputedStyle(nav.querySelector('.nav-text')).display === 'none' && nav.getAttribute('aria-label')?.length > 0 && nav.title.length > 0; })()"), "Compact sidebar did not collapse to icons with accessible names and tooltips.");
+  await evaluate("document.querySelector('.sidebar-nav button')?.focus()");
+  await delay(250);
+  check(await evaluate("document.querySelector('.sidebar').getBoundingClientRect().width > 200"), "Compact sidebar did not expand on keyboard focus.");
+  await evaluate("document.activeElement?.blur()");
+  await delay(250);
+  await capture("ui-g-sidebar-compact");
+  await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'B', ctrlKey: true, shiftKey: true, bubbles: true }))");
+  await waitFor("document.querySelector('.app-shell')?.classList.contains('sidebar-mode-hidden')");
+  check(await evaluate("Boolean(document.querySelector('.sidebar-restore')) && Math.round(document.querySelector('.workspace').getBoundingClientRect().left) <= 30"), "Hidden sidebar did not free the full content width or expose restore action.");
+  await reload();
+  await waitFor("document.querySelector('.app-shell')?.classList.contains('sidebar-mode-hidden')");
+  await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'B', ctrlKey: true, shiftKey: true, bubbles: true }))");
+  await waitFor("document.querySelector('.app-shell')?.classList.contains('sidebar-mode-expanded')");
 
   await evaluate("(() => { const button = document.querySelector('.help-toggle'); button.focus(); button.click(); })()");
   await waitFor("Boolean(document.querySelector('[role=dialog].help-modal'))");
@@ -681,6 +731,9 @@ try {
   check(await evaluate("document.querySelector('.storage-location-panel [data-storage=active-root]')?.textContent === 'D:/UAW' && document.querySelector('.storage-location-panel')?.textContent?.includes('Папка программы') && !document.querySelector('.storage-location-panel')?.textContent?.includes('Перезапустить UAW')"), "Storage location panel did not show the portable default without a restart prompt.");
   await waitFor("Boolean(document.querySelector('.storage-location-panel .storage-space'))");
   check(await evaluate("(() => { const text = document.querySelector('.storage-location-panel .storage-space')?.textContent ?? ''; return text.includes('Свободно на диске') && text.includes('ГБ'); })()"), "Storage location panel did not show free disk space.");
+  await evaluate("document.querySelector('.diagnostic-settings-panel button.primary')?.click()");
+  await waitFor("Boolean(document.querySelector('.system-check-result'))");
+  check(await evaluate("(() => { const result = document.querySelector('.system-check-result'); const text = result?.textContent ?? ''; return result?.classList.contains('status-blocked') && text.includes('Windows') && text.includes('Видеодрайвер') && text.includes('Оперативная память') && text.includes('Свободное место') && text.includes('FFmpeg') && result?.querySelectorAll('.system-check-item').length === 5 && Boolean(result?.querySelector('.system-check-blockers')); })()"), "One-click system check did not show hardware, free space, engines and blockers.");
   const appearanceLayout = await inspectLayout();
   check(appearanceLayout.documentWidth <= 1366 && appearanceLayout.overflow.length === 0 && appearanceLayout.sidebarOverflowX <= 1, "Appearance settings panel overflows: " + JSON.stringify(appearanceLayout));
   await capture("ui-g-settings-light");
@@ -728,7 +781,7 @@ try {
   await reload();
   await evaluate("Array.from(document.querySelectorAll('.sidebar-nav button')).find((button) => button.textContent?.includes('Настройки'))?.click()");
   await waitFor("Boolean(document.querySelector('.update-panel .app-update-group'))");
-  check(await evaluate("Boolean(document.querySelector('.update-panel')?.textContent?.includes('Установленная версия: 1.0.2')) && Boolean(document.querySelector('.update-panel')?.textContent?.includes('Открытая бета')) && Boolean(document.querySelector('.update-panel')?.textContent?.includes('Проверка ещё не выполнялась'))"), "P10 app update panel did not show the current version, open-beta label and idle state.");
+  check(await evaluate("Boolean(document.querySelector('.update-panel')?.textContent?.includes('Установленная версия: 1.1.0')) && Boolean(document.querySelector('.update-panel')?.textContent?.includes('Открытая бета')) && Boolean(document.querySelector('.update-panel')?.textContent?.includes('Проверка ещё не выполнялась'))"), "P10 app update panel did not show the current version, open-beta label and idle state.");
   await evaluate("Array.from(document.querySelectorAll('.app-update-group button')).find((button) => button.textContent?.includes('Проверить приложение'))?.click()");
   await waitFor("Boolean(document.querySelector('.app-update-available'))");
   check(await evaluate("document.querySelector('.app-update-available')?.textContent?.includes('Доступна версия 1.0.3') && document.querySelector('.app-update-available')?.textContent?.includes('Подписанное обновление') && Boolean(Array.from(document.querySelectorAll('.app-update-available button')).find((button) => button.textContent?.includes('Скачать и установить')))"), "P10 app update panel did not render the available release, notes and install action.");
@@ -744,7 +797,21 @@ try {
 
   await evaluate("Array.from(document.querySelectorAll('.sidebar-foot-btn')).find((button) => button.textContent?.includes('О программе'))?.click()");
   await waitFor("Boolean(document.querySelector('#about-title'))");
-  check(await evaluate("Boolean(document.querySelector('.about-head')?.textContent?.includes('версия 1.0.2')) && Boolean(document.querySelector('.about-head')?.textContent?.includes('Открытая бета'))"), "About dialog did not show version 1.0.2 with the open-beta label.");
+  check(await evaluate("Boolean(document.querySelector('.about-head')?.textContent?.includes('версия 1.1.0')) && Boolean(document.querySelector('.about-head')?.textContent?.includes('Открытая бета'))"), "About dialog did not show version 1.1.0 with the open-beta label.");
+  await evaluate("Array.from(document.querySelectorAll('.about-box button')).find((button) => button.textContent?.includes('Сохранить отчёт об ошибке'))?.click()");
+  await waitFor("Boolean(document.querySelector('.diagnostic-dialog .diagnostic-preview'))");
+  check(await evaluate("(() => { const dialog = document.querySelector('.diagnostic-dialog'); const link = dialog?.querySelector('a[href*=\"issues/new?template=bug_report.yml\"]'); return dialog?.textContent?.includes('manual.diagnostics') && dialog?.textContent?.includes('# Отчёт об ошибке UAW') && Boolean(link) && Boolean(Array.from(dialog?.querySelectorAll('button') ?? []).find((button) => button.textContent?.includes('Скопировать отчёт'))); })()"), "Diagnostic dialog did not show the preview, event code, copy action and issue-form link.");
+  await evaluate("document.querySelectorAll('.diagnostic-includes input')[1]?.click()");
+  await delay(350);
+  check(await evaluate("window.__UAW_MOCK_DIAGNOSTICS__.lastInput?.include_hardware === false && window.__UAW_MOCK_DIAGNOSTICS__.lastInput?.include_logs === true"), "Diagnostic preview did not honour the hardware opt-out.");
+  await evaluate("Array.from(document.querySelectorAll('.diagnostic-dialog button')).find((button) => button.textContent?.includes('Сохранить отчёт об ошибке'))?.click()");
+  await waitFor("Boolean(document.querySelector('.diagnostic-dialog [role=status]')?.textContent?.includes('Отчёт сохранён'))");
+  const diagnosticLayout = await inspectLayout();
+  check(diagnosticLayout.documentWidth <= 1366 && diagnosticLayout.overflow.length === 0, "Diagnostic dialog overflows: " + JSON.stringify(diagnosticLayout));
+  await capture("ui-g-diagnostics-report");
+  await evaluate("document.querySelector('.diagnostic-dialog .modal-close')?.click()");
+  await evaluate("Array.from(document.querySelectorAll('.sidebar-foot-btn')).find((button) => button.textContent?.includes('О программе'))?.click()");
+  await waitFor("Boolean(document.querySelector('#about-title'))");
   await evaluate("document.querySelector('.modal-close')?.click()");
 
   await setStorage({ "uaw-theme": "dark" });

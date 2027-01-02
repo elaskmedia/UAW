@@ -1,0 +1,66 @@
+name: Сообщение об ошибке
+description: Приложите сохранённый отчёт UAW и опишите, что произошло
+title: "[Ошибка] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за сообщение. В UAW нажмите «Сообщить об ошибке» рядом с ошибкой или откройте «Настройки → Диагностика». Проверьте предпросмотр, сохраните отчёт и перетащите файл сюда. Текст отчёта также можно вставить в поле ниже.
+
+        Не публикуйте ключи, пароли, содержимое чатов, документов и запросов. Скриншот приложите отдельно.
+  - type: input
+    id: event-code
+    attributes:
+      label: Код события
+      description: Строка «Код события» из отчёта, например provider.connection_failed.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Версия UAW
+      description: Версия и сборка из раздела «О программе» или отчёта.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Что вы делали
+      description: Опишите шаги до появления ошибки.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Что ожидали
+  - type: textarea
+    id: actual
+    attributes:
+      label: Что получилось
+    validations:
+      required: true
+  - type: dropdown
+    id: repeats
+    attributes:
+      label: Ошибка повторяется?
+      options:
+        - Не проверял(а)
+        - Да, каждый раз
+        - Иногда
+        - Нет, один раз
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Текст или файл отчёта
+      description: Приложите JSON/Markdown-файл к комментарию или вставьте Markdown-отчёт сюда.
+      render: markdown
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Перед отправкой
+      options:
+        - label: Я проверил(а) текст и не публикую ключи, пароли и личные данные.
+          required: true

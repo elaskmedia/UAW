@@ -45,3 +45,7 @@
 - [ADR-043](ADR-043-in-app-install-acestep-and-cadquery.md) — установка ACE-Step 1.5 с весами и среды CadQuery/trimesh из интерфейса UAW, снимает ограничения ADR-042 на ручную подготовку.
 - [ADR-044](ADR-044-remove-offline-pack.md) — удаление офлайн-пакета (`.uawpack`) и офлайн-комплекта из продукта; отменяет ADR-029.
 - [ADR-045](ADR-045-public-release-channel.md) — публичный канал выпусков, открытая бета 1.0.1 как последний GitHub Release и проверка публичного HTTPS-обновления.
+- [ADR-046](ADR-046-local-error-diagnostics.md) — локальные отчёты об ошибках, схема 1, очистка данных и ручная отправка через GitHub.
+- [ADR-047](ADR-047-tooken-club-provider.md) — Tooken Club как проверенный OpenAI-совместимый пресет без отдельного адаптера.
+- [ADR-048](ADR-048-managed-local-context.md) — явный размер контекста Ollama, миграция схемы 10 и сокращение только памяти запроса.
+- [ADR-049](ADR-049-compact-sidebar.md) — три режима боковой панели, клавиатурная доступность и сохранение выбора.

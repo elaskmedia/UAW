@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Icon } from "./Icon";
 import { useI18n, type Translate } from "./i18n";
+import { ErrorActions } from "./diagnostics";
 
 export type SystemLoadSample = {
   sampled_at_unix_ms: number;
@@ -297,7 +298,7 @@ export function SystemMonitor() {
           </div>
         </div>
       ) : null}
-      {error ? <div className="alert error monitor-alert"><strong>{t("monitor.unavailableTitle")}</strong><span>{error}</span></div> : null}
+      {error ? <div className="alert error monitor-alert"><strong>{t("monitor.unavailableTitle")}</strong><span>{error}</span><ErrorActions seed={{ code: "monitor.unavailable", message: error, component: "system-monitor", task_stage: "monitor" }} /></div> : null}
       {activeWidgets.length ? <div className="monitor-widgets">
         {activeWidgets.map((widget) => (
           <section className="monitor-widget" key={widget.id} data-widget={widget.id}>{widget.render({ sample, history, t, localeTag })}</section>

@@ -309,6 +309,7 @@ impl AgentService {
             system_prompt: Some("Ты планировщик UAW. Верни только JSON без Markdown: {\"steps\":[{\"tool\":\"project.list|project.read_text|project.write_text|project.mkdir|project.delete\",\"path\":\"относительный путь\",\"content\":\"текст или пустая строка\"}]}. Не используй инструменты вне списка. Для записи и удаления пользователь подтвердит действие отдельно.".to_owned()),
             temperature: Some(0.0),
             max_tokens: Some(2048),
+            context_tokens: None,
         })?;
         let cancel_after_attach = {
             let mut map = self

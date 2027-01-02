@@ -1,3 +1,4 @@
+use crate::logging::StructuredLogger;
 use crate::runtime::{read_bounded_line, BoundedLine};
 use crate::secrets::{protect_secret, unprotect_secret};
 use crate::security::StorageRoot;
@@ -103,6 +104,7 @@ pub struct ConversationView {
     pub system_prompt: String,
     pub temperature: f64,
     pub max_tokens: u32,
+    pub context_tokens: Option<u32>,
     pub updated_at_unix_ms: i64,
 }
 
@@ -115,6 +117,7 @@ pub struct CreateConversationInput {
     pub system_prompt: Option<String>,
     pub temperature: Option<f64>,
     pub max_tokens: Option<u32>,
+    pub context_tokens: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -161,6 +164,8 @@ pub struct GenerateTextInput {
     pub temperature: Option<f64>,
     #[serde(default)]
     pub max_tokens: Option<u32>,
+    #[serde(default)]
+    pub context_tokens: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -242,6 +247,7 @@ struct Conversation {
     system_prompt: String,
     temperature: f64,
     max_tokens: u32,
+    context_tokens: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -254,10 +260,22 @@ pub struct P1Service {
     connection: Mutex<Connection>,
     cancellations: Mutex<HashMap<i64, ActiveGeneration>>,
     last_generation: Mutex<Option<GenerationRateSample>>,
+    logger: Option<StructuredLogger>,
 }
 
 impl P1Service {
     pub fn open(storage_root: &Path) -> Result<Self, String> {
+        Self::open_internal(storage_root, None)
+    }
+
+    pub fn open_with_logger(storage_root: &Path, logger: StructuredLogger) -> Result<Self, String> {
+        Self::open_internal(storage_root, Some(logger))
+    }
+
+    fn open_internal(
+        storage_root: &Path,
+        logger: Option<StructuredLogger>,
+    ) -> Result<Self, String> {
         let root =
             StorageRoot::create(storage_root).map_err(|e| format!("open P1 storage root: {e}"))?;
         root.create_dir_all(Path::new("metadata"))
@@ -276,6 +294,7 @@ impl P1Service {
             connection: Mutex::new(connection),
             cancellations: Mutex::new(HashMap::new()),
             last_generation: Mutex::new(None),
+            logger,
         })
     }
 
@@ -329,6 +348,16 @@ impl P1Service {
             Some(secret) => Some(protect_secret(secret.as_bytes())?),
             None => None,
         };
+        if let (Some(logger), Some(secret)) = (
+            self.logger.as_ref(),
+            input
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty()),
+        ) {
+            logger.register_secret(secret);
+        }
         let now = now_ms();
         let enabled = input.enabled.unwrap_or(true);
         let connection = self
@@ -405,7 +434,7 @@ impl P1Service {
         let mut statement = connection
             .prepare(
                 "SELECT c.id,c.title,c.mode,c.provider_id,p.name,c.model,c.system_prompt,
-                        c.temperature,c.max_tokens,c.updated_at_unix_ms
+                        c.temperature,c.max_tokens,c.context_tokens,c.updated_at_unix_ms
                  FROM conversations c LEFT JOIN providers p ON p.id=c.provider_id
                  ORDER BY c.updated_at_unix_ms DESC, c.id DESC",
             )
@@ -422,7 +451,8 @@ impl P1Service {
                     system_prompt: row.get(6)?,
                     temperature: row.get(7)?,
                     max_tokens: row.get(8)?,
-                    updated_at_unix_ms: row.get(9)?,
+                    context_tokens: row.get(9)?,
+                    updated_at_unix_ms: row.get(10)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -454,6 +484,7 @@ impl P1Service {
         let temperature = input.temperature.unwrap_or(0.7);
         let max_tokens = input.max_tokens.unwrap_or(2048);
         validate_generation(temperature, max_tokens)?;
+        let context_tokens = validate_context(input.mode, input.context_tokens)?;
         let system_prompt = input.system_prompt.unwrap_or_default();
         if system_prompt.len() > 20_000 {
             return Err("system prompt is too large".to_owned());
@@ -464,9 +495,9 @@ impl P1Service {
             .lock()
             .map_err(|_| "database lock poisoned".to_owned())?;
         connection.execute(
-            "INSERT INTO conversations(title,mode,provider_id,model,system_prompt,temperature,max_tokens,created_at_unix_ms,updated_at_unix_ms)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)",
-            params![title,input.mode.as_str(),provider.id,model,system_prompt,temperature,max_tokens as i64,now],
+            "INSERT INTO conversations(title,mode,provider_id,model,system_prompt,temperature,max_tokens,context_tokens,created_at_unix_ms,updated_at_unix_ms)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",
+            params![title,input.mode.as_str(),provider.id,model,system_prompt,temperature,max_tokens as i64,context_tokens,now],
         ).map_err(|e| e.to_string())?;
         let id = connection.last_insert_rowid();
         drop(connection);
@@ -481,7 +512,7 @@ impl P1Service {
         connection
             .query_row(
                 "SELECT c.id,c.title,c.mode,c.provider_id,p.name,c.model,c.system_prompt,
-                    c.temperature,c.max_tokens,c.updated_at_unix_ms
+                    c.temperature,c.max_tokens,c.context_tokens,c.updated_at_unix_ms
              FROM conversations c LEFT JOIN providers p ON p.id=c.provider_id WHERE c.id=?1",
                 params![id],
                 |row| {
@@ -495,7 +526,8 @@ impl P1Service {
                         system_prompt: row.get(6)?,
                         temperature: row.get(7)?,
                         max_tokens: row.get(8)?,
-                        updated_at_unix_ms: row.get(9)?,
+                        context_tokens: row.get(9)?,
+                        updated_at_unix_ms: row.get(10)?,
                     })
                 },
             )
@@ -524,6 +556,7 @@ impl P1Service {
         let temperature = input.temperature.unwrap_or(0.7);
         let max_tokens = input.max_tokens.unwrap_or(2048);
         validate_generation(temperature, max_tokens)?;
+        let context_tokens = validate_context(input.mode, input.context_tokens)?;
         let system_prompt = input.system_prompt.unwrap_or_default();
         if system_prompt.len() > 20_000 {
             return Err("system prompt is too large".to_owned());
@@ -534,8 +567,8 @@ impl P1Service {
             .map_err(|_| "database lock poisoned".to_owned())?;
         let changed = connection.execute(
             "UPDATE conversations SET title=?1,mode=?2,provider_id=?3,model=?4,system_prompt=?5,
-             temperature=?6,max_tokens=?7,updated_at_unix_ms=?8 WHERE id=?9",
-            params![title,input.mode.as_str(),provider.id,model,system_prompt,temperature,max_tokens as i64,now_ms(),conversation_id],
+             temperature=?6,max_tokens=?7,context_tokens=?8,updated_at_unix_ms=?9 WHERE id=?10",
+            params![title,input.mode.as_str(),provider.id,model,system_prompt,temperature,max_tokens as i64,context_tokens,now_ms(),conversation_id],
         ).map_err(|e| e.to_string())?;
         if changed == 0 {
             return Err("conversation not found".to_owned());
@@ -806,14 +839,23 @@ impl P1Service {
                 content: conversation.system_prompt.clone(),
             });
         }
-        for message in history {
-            if message.role == "user"
-                || (message.role == "assistant" && !message.content.is_empty())
-            {
-                api_messages.push(ApiMessage {
-                    role: message.role,
-                    content: message.content,
-                });
+        if conversation.mode == ChatMode::Local {
+            api_messages.extend(trim_history(
+                history,
+                &conversation.system_prompt,
+                conversation.context_tokens.unwrap_or(8192),
+                conversation.max_tokens,
+            )?);
+        } else {
+            for message in history {
+                if message.role == "user"
+                    || (message.role == "assistant" && !message.content.is_empty())
+                {
+                    api_messages.push(ApiMessage {
+                        role: message.role,
+                        content: message.content,
+                    });
+                }
             }
         }
 
@@ -978,6 +1020,7 @@ impl P1Service {
             system_prompt: system_prompt.clone(),
             temperature,
             max_tokens,
+            context_tokens: validate_context(provider.mode, input.context_tokens)?,
         };
         let mut api_messages = Vec::new();
         if !system_prompt.is_empty() {
@@ -1128,7 +1171,7 @@ impl P1Service {
             return Err("generation cancelled".to_owned());
         }
         let body = json!({"model":conversation.model,"messages":messages,"stream":true,
-            "options":{"temperature":conversation.temperature,"num_predict":conversation.max_tokens}});
+            "options":{"temperature":conversation.temperature,"num_predict":conversation.max_tokens,"num_ctx":conversation.context_tokens.unwrap_or(8192)}});
         let response = client
             .post(format!("{}/api/chat", provider.base_url))
             .json(&body)
@@ -1228,12 +1271,12 @@ impl P1Service {
             .lock()
             .map_err(|_| "database lock poisoned".to_owned())?;
         connection.query_row(
-            "SELECT id,mode,provider_id,model,system_prompt,temperature,max_tokens FROM conversations WHERE id=?1",
+            "SELECT id,mode,provider_id,model,system_prompt,temperature,max_tokens,context_tokens FROM conversations WHERE id=?1",
             params![id], |row| {
                 let mode: String = row.get(1)?;
                 Ok(Conversation { id: row.get(0)?, mode: ChatMode::parse(&mode).unwrap_or(ChatMode::Local),
                     provider_id: row.get(2)?, model: row.get(3)?, system_prompt: row.get(4)?,
-                    temperature: row.get(5)?, max_tokens: row.get(6)? })
+                    temperature: row.get(5)?, max_tokens: row.get(6)?, context_tokens: row.get(7)? })
             }).map_err(|e| e.to_string())
     }
 
@@ -1321,6 +1364,67 @@ fn validate_generation(temperature: f64, max_tokens: u32) -> Result<(), String> 
         return Err("max_tokens must be between 1 and 32768".to_owned());
     }
     Ok(())
+}
+
+const LOCAL_CONTEXT_OPTIONS: [u32; 7] = [2048, 4096, 8192, 16384, 32768, 65536, 131072];
+
+fn validate_context(mode: ChatMode, requested: Option<u32>) -> Result<Option<u32>, String> {
+    match mode {
+        ChatMode::Cloud => Ok(None),
+        ChatMode::Local => {
+            let value = requested.unwrap_or(8192);
+            if LOCAL_CONTEXT_OPTIONS.contains(&value) {
+                Ok(Some(value))
+            } else {
+                Err("context size must be one of 2K, 4K, 8K, 16K, 32K, 64K or 128K".to_owned())
+            }
+        }
+    }
+}
+
+// Tokenizers differ between local models. This conservative character-based
+// estimate is used only to drop old history before Ollama applies num_ctx.
+fn estimated_tokens(text: &str) -> u32 {
+    u32::try_from(text.chars().count().div_ceil(4).max(1)).unwrap_or(u32::MAX)
+}
+
+fn trim_history(
+    history: Vec<MessageView>,
+    system_prompt: &str,
+    context_tokens: u32,
+    max_tokens: u32,
+) -> Result<Vec<ApiMessage>, String> {
+    if max_tokens >= context_tokens {
+        return Err("reply limit must be smaller than the selected context size".to_owned());
+    }
+    let budget = context_tokens - max_tokens;
+    let mut used = if system_prompt.trim().is_empty() {
+        0
+    } else {
+        estimated_tokens(system_prompt)
+    };
+    let mut kept = Vec::new();
+    for message in history.into_iter().rev() {
+        if message.role != "user" && !(message.role == "assistant" && !message.content.is_empty()) {
+            continue;
+        }
+        let cost = estimated_tokens(&message.content).saturating_add(4);
+        if used.saturating_add(cost) <= budget {
+            used = used.saturating_add(cost);
+            kept.push(ApiMessage {
+                role: message.role,
+                content: message.content,
+            });
+        } else if kept.is_empty() {
+            return Err("message and reply limit exceed the selected context size; shorten the message or choose a larger context".to_owned());
+        } else {
+            // Keep a continuous suffix of the conversation: never jump over
+            // a large message and reintroduce an older, smaller one.
+            break;
+        }
+    }
+    kept.reverse();
+    Ok(kept)
 }
 
 fn http_client(mode: ChatMode) -> Result<Client, String> {
@@ -1495,6 +1599,7 @@ mod tests {
                 system_prompt: None,
                 temperature: None,
                 max_tokens: None,
+                context_tokens: None,
             })
             .is_err());
         let conversation = service
@@ -1506,6 +1611,7 @@ mod tests {
                 system_prompt: Some("Be concise".to_owned()),
                 temperature: Some(0.2),
                 max_tokens: Some(512),
+                context_tokens: None,
             })
             .unwrap();
         assert_eq!(conversation.mode, ChatMode::Local);
@@ -1584,6 +1690,7 @@ mod tests {
                 system_prompt: Some("Reply briefly".to_owned()),
                 temperature: Some(0.0),
                 max_tokens: Some(32),
+                context_tokens: None,
             })
             .unwrap();
         let mut chunks = String::new();
@@ -1677,6 +1784,7 @@ mod tests {
                 model: None,
                 temperature: Some(0.8),
                 max_tokens: Some(128),
+                context_tokens: Some(8192),
             })
             .unwrap();
         server.join().unwrap();
@@ -1743,6 +1851,7 @@ mod tests {
                 system_prompt: None,
                 temperature: None,
                 max_tokens: None,
+                context_tokens: None,
             })
             .unwrap();
         let error = service
@@ -1796,6 +1905,7 @@ mod tests {
                 system_prompt: None,
                 temperature: None,
                 max_tokens: None,
+                context_tokens: None,
             })
             .unwrap();
         let cancel = service.reserve_cancellation(conversation.id).unwrap();
@@ -1856,5 +1966,38 @@ mod tests {
             .mode = Some(ChatMode::Cloud);
         assert_eq!(service.active_local_generations(), 0);
         assert!(service.release_cancellation(1, &cancel));
+    }
+
+    #[test]
+    fn managed_context_trims_oldest_messages_and_rejects_oversized_reply_or_prompt() {
+        let message = |id: i64, role: &str, content: &str| MessageView {
+            id,
+            conversation_id: 1,
+            role: role.to_owned(),
+            content: content.to_owned(),
+            status: "complete".to_owned(),
+            error: None,
+            created_at_unix_ms: id,
+        };
+        let history = vec![
+            message(1, "user", &"old".repeat(1600)),
+            message(2, "assistant", &"answer".repeat(1200)),
+            message(3, "user", "new question"),
+        ];
+        let kept = trim_history(history, "system", 2048, 256).unwrap();
+        assert_eq!(kept.last().unwrap().content, "new question");
+        assert!(kept.len() < 3);
+        assert!(trim_history(Vec::new(), "", 2048, 2048).is_err());
+        let huge = vec![message(1, "user", &"x".repeat(10_000))];
+        assert!(trim_history(huge, "", 2048, 256).is_err());
+        assert_eq!(
+            validate_context(ChatMode::Local, Some(16384)).unwrap(),
+            Some(16384)
+        );
+        assert_eq!(
+            validate_context(ChatMode::Cloud, Some(16384)).unwrap(),
+            None
+        );
+        assert!(validate_context(ChatMode::Local, Some(3000)).is_err());
     }
 }

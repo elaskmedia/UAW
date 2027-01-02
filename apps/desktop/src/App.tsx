@@ -23,6 +23,7 @@ import { CadStudio } from "./CadStudio";
 import { LocalModelsPanel, useLocalModels } from "./LocalModels";
 import { RuntimeSetupCard } from "./RuntimeSetup";
 import { DownloadRateLabel } from "./DownloadMetrics";
+import { DIAGNOSTIC_EVENT, DIAGNOSTIC_FORM_URL, DiagnosticDialog, ErrorActions, requestDiagnostic, SystemCheckResult, type DiagnosticSeed, type SystemCheck } from "./diagnostics";
 import { StorageSpaceSummary } from "./StorageSpace";
 import { Workshop } from "./Workshop";
 import { playNotificationSound, type NotificationTone } from "./notifications";
@@ -30,6 +31,7 @@ import { useDialogFocus } from "./useDialogFocus";
 import uawLogo from "./assets/uaw-logo.png";
 
 type Mode = "local" | "cloud";
+type SidebarMode = "expanded" | "compact" | "hidden";
 type ProviderKind = "ollama" | "openai_compatible";
 
 type OllamaEnsure = { installed: boolean; running: boolean; started: boolean; executable: string | null; detail: string };
@@ -96,6 +98,7 @@ type Conversation = {
   system_prompt: string;
   temperature: number;
   max_tokens: number;
+  context_tokens: number | null;
   updated_at_unix_ms: number;
 };
 
@@ -304,11 +307,32 @@ const TEXT_EXTENSIONS = new Set([
 ]);
 
 const CLOUD_PRESETS: Record<string, { name: string; base_url: string; model: string; keyUrl: string }> = {
+  tookenclub: { name: "Tooken Club", base_url: "https://tooken.club/v1", model: "gpt-6.3-astra", keyUrl: "https://tooken.club/dashboard" },
   openai: { name: "OpenAI", base_url: "https://api.openai.com/v1", model: "gpt-4.1-mini", keyUrl: "https://platform.openai.com/api-keys" },
   openrouter: { name: "OpenRouter", base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", keyUrl: "https://openrouter.ai/keys" },
   deepseek: { name: "DeepSeek", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat", keyUrl: "https://platform.deepseek.com/api_keys" },
   groq: { name: "Groq", base_url: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", keyUrl: "https://console.groq.com/keys" },
 };
+
+const LOCAL_CONTEXT_OPTIONS = [2048, 4096, 8192, 16384, 32768, 65536, 131072];
+const contextPreferenceKey = (providerId: number | null | undefined, model: string) => `uaw-context:${providerId ?? "none"}:${model}`;
+const storedContext = (providerId: number | null | undefined, model: string): number | null => {
+  const value = Number(localStorage.getItem(contextPreferenceKey(providerId, model)));
+  return LOCAL_CONTEXT_OPTIONS.includes(value) ? value : null;
+};
+
+// Conservative planning estimate: model weights plus roughly 64 KiB per token
+// for KV cache and runtime scratch. Ollama remains the final authority.
+function suggestedContext(entry: OllamaModelEntry | undefined, report: HardwareReport | null): number {
+  if (!entry || !report) return 8192;
+  const gpuMemory = report.gpus.filter((gpu) => gpu.kind === "discrete").reduce((sum, gpu) => sum + (gpu.adapter_ram_bytes ?? 0), 0);
+  const ram = report.ram_available_bytes ?? report.ram_bytes ?? 0;
+  const usable = gpuMemory >= entry.size_bytes * 1.2 ? gpuMemory : ram;
+  const free = usable - entry.size_bytes - 536_870_912;
+  if (free <= 0) return 2048;
+  const fit = LOCAL_CONTEXT_OPTIONS.filter((tokens) => tokens * 65_536 <= free);
+  return fit.at(-1) ?? 2048;
+}
 
 const PERMISSION_MODES: ToolPermissionMode[] = ["confirm", "auto_project", "read_only"];
 
@@ -364,6 +388,10 @@ function App() {
     ? t("permissions.badge.allow")
     : permission === "deny" ? t("permissions.badge.deny") : t("permissions.badge.confirm");
   const [view, setView] = useState<View>("chat");
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => {
+    const saved = localStorage.getItem("uaw-sidebar-mode");
+    return saved === "compact" || saved === "hidden" ? saved : "expanded";
+  });
   const [theme, setTheme] = useState(() => localStorage.getItem("uaw-theme") ?? "dark");
   const [winterSeason, setWinterSeason] = useState(() => isWinterSeason());
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -384,6 +412,7 @@ function App() {
   const [editSystem, setEditSystem] = useState("");
   const [editTemperature, setEditTemperature] = useState(0.7);
   const [editMaxTokens, setEditMaxTokens] = useState(2048);
+  const [editContextTokens, setEditContextTokens] = useState(8192);
   const [providerForm, setProviderForm] = useState<ProviderForm>(emptyProvider("local"));
   const [modelsByProvider, setModelsByProvider] = useState<Record<number, string[]>>({});
   const [tools, setTools] = useState<ToolView[]>([]);
@@ -457,6 +486,10 @@ function App() {
   const [calmMotion, setCalmMotion] = useState(() => localStorage.getItem("uaw-calm-motion") === "1");
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [overlay, setOverlay] = useState<"support" | "about" | "help" | null>(null);
+  const [diagnosticSeed, setDiagnosticSeed] = useState<DiagnosticSeed | null>(null);
+  const [systemCheck, setSystemCheck] = useState<SystemCheck | null>(null);
+  const [systemCheckBusy, setSystemCheckBusy] = useState(false);
+  const [systemCheckError, setSystemCheckError] = useState<string | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
   const [wizardBusy, setWizardBusy] = useState<string | null>(null);
   const [wizardNote, setWizardNote] = useState<string | null>(null);
@@ -511,6 +544,18 @@ function App() {
   const hasEnabledProvider = useMemo(() => providers.some((item) => item.enabled), [providers]);
   const closeOverlay = useCallback(() => setOverlay(null), []);
 
+  useEffect(() => {
+    const openDiagnostic = (event: Event) => {
+      const detail = (event as CustomEvent<DiagnosticSeed>).detail;
+      if (detail?.code && detail.message) {
+        setOverlay(null);
+        setDiagnosticSeed(detail);
+      }
+    };
+    window.addEventListener(DIAGNOSTIC_EVENT, openDiagnostic);
+    return () => window.removeEventListener(DIAGNOSTIC_EVENT, openDiagnostic);
+  }, []);
+
   useDialogFocus(overlay === "support" || overlay === "about", closeOverlay, overlayRef);
   useDialogFocus(backupDialog !== null, closeBackupDialog, backupDialogRef);
 
@@ -532,6 +577,20 @@ function App() {
     localStorage.setItem("uaw-reduce-transparency", reduceTransparency ? "1" : "0");
     localStorage.setItem("uaw-calm-motion", calmMotion ? "1" : "0");
   }, [highContrast, reduceTransparency, calmMotion]);
+
+  useEffect(() => {
+    localStorage.setItem("uaw-sidebar-mode", sidebarMode);
+  }, [sidebarMode]);
+
+  useEffect(() => {
+    const cycleSidebar = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || !event.shiftKey || event.altKey || event.key.toLowerCase() !== "b") return;
+      event.preventDefault();
+      setSidebarMode((current) => current === "expanded" ? "compact" : current === "compact" ? "hidden" : "expanded");
+    };
+    window.addEventListener("keydown", cycleSidebar);
+    return () => window.removeEventListener("keydown", cycleSidebar);
+  }, []);
 
   useEffect(() => {
     if (!queueOpen) return;
@@ -808,7 +867,9 @@ function App() {
     setEditSystem(active.system_prompt);
     setEditTemperature(active.temperature);
     setEditMaxTokens(active.max_tokens);
-  }, [active?.id, active?.model, active?.system_prompt, active?.temperature, active?.max_tokens]);
+    const entry = modelCatalog?.entries.find((item) => item.id === active.model);
+    setEditContextTokens(storedContext(active.provider_id, active.model) ?? active.context_tokens ?? suggestedContext(entry, hardware));
+  }, [active?.id, active?.model, active?.system_prompt, active?.temperature, active?.max_tokens, active?.context_tokens, modelCatalog, hardware]);
 
   async function bootstrap() {
     try {
@@ -835,6 +896,7 @@ function App() {
       if (firstLocal) { setProviderId(firstLocal.id); setNewMode("local"); }
       else if (firstAny) { setProviderId(firstAny.id); setNewMode(firstAny.mode); }
       if (conversationList.length > 0) await selectConversation(conversationList[0].id);
+      void invoke<HardwareSetupView>("p4_hardware_setup").then((setup) => setHardware(setup.hardware)).catch(() => undefined);
     } catch (reason) {
       setError(String(reason));
     }
@@ -1082,10 +1144,12 @@ function App() {
     }
     setBusyAction("create");
     try {
+      const chosenEntry = modelCatalog?.entries.find((item) => item.id === chosen.default_model);
       const created = await invoke<Conversation>("p1_create_conversation", {
         input: {
           title: t("view.newDialog"), mode: newMode, provider_id: chosen.id, model: chosen.default_model,
           system_prompt: "", temperature: globalGeneration.temperature, max_tokens: globalGeneration.max_tokens,
+          context_tokens: newMode === "local" ? storedContext(chosen.id, chosen.default_model) ?? suggestedContext(chosenEntry, hardware) : undefined,
         },
       });
       await refreshConversations();
@@ -1120,9 +1184,11 @@ function App() {
         input: {
           title: active.title, mode: active.mode, provider_id: active.provider_id, model: editModel,
           system_prompt: editSystem, temperature: editTemperature, max_tokens: editMaxTokens,
+          context_tokens: active.mode === "local" ? editContextTokens : undefined,
         },
       });
       setConversations((items) => items.map((item) => item.id === updated.id ? updated : item));
+      if (updated.mode === "local" && updated.context_tokens) localStorage.setItem(contextPreferenceKey(updated.provider_id, updated.model), String(updated.context_tokens));
       setNotice(t("msg.dialogParamsSaved"));
     } catch (reason) { setError(String(reason)); }
     finally { setBusyAction(null); }
@@ -1836,6 +1902,17 @@ function App() {
     finally { setBusyAction(null); }
   }
 
+  async function runSystemCheck() {
+    setSystemCheckBusy(true); setSystemCheckError(null);
+    try {
+      setSystemCheck(await invoke<SystemCheck>("diagnostics_system_check"));
+    } catch (reason) {
+      setSystemCheckError(String(reason));
+    } finally {
+      setSystemCheckBusy(false);
+    }
+  }
+
   async function saveHardwareProfile() {
     setBusyAction("hardware-profile"); setError(null); setNotice(null);
     try {
@@ -2298,11 +2375,16 @@ function App() {
   const activeTaskCount = tasks.filter((task) => ["planning", "planned", "running", "awaiting_confirmation"].includes(task.status)).length;
   const activeJobCount = comfyJobs.filter((job) => ["queued", "submitted", "running"].includes(job.status)).length;
   const queueCount = activeTaskCount + activeJobCount;
+  const editedModelEntry = modelCatalog?.entries.find((item) => item.id === editModel);
+  const recommendedContext = suggestedContext(editedModelEntry, hardware);
+  const estimatedUsedTokens = Math.ceil((messages.reduce((sum, message) => sum + message.content.length, 0) + streamingText.length) / 4);
+  const contextPercent = active?.mode === "local" ? Math.min(100, Math.round(estimatedUsedTokens / Math.max(1, editContextTokens) * 100)) : 0;
+  const contextTooLarge = active?.mode === "local" && Boolean(editedModelEntry && hardware) && editContextTokens > recommendedContext;
 
   return (
     <>
     <SplashScreen phase={splashPhase} />
-    <div className="app-shell" aria-hidden={splashPhase === "visible" ? true : undefined}>
+    <div className={`app-shell sidebar-mode-${sidebarMode}`} aria-hidden={splashPhase === "visible" ? true : undefined}>
       <aside className="sidebar">
         <div className="brand brand-logo">
           <BrandMark />
@@ -2310,7 +2392,7 @@ function App() {
         </div>
         {hasEnabledProvider ? (
           <>
-            <button className="primary wide" onClick={() => void createConversation()} disabled={busyAction === "create"}>{t("sidebar.newChat")}</button>
+            <button className="primary wide new-chat-button" title={t("sidebar.newChat")} aria-label={t("sidebar.newChat")} onClick={() => void createConversation()} disabled={busyAction === "create"}><span className="new-chat-symbol" aria-hidden="true">+</span><span className="new-chat-label">{t("sidebar.newChat")}</span></button>
             <div className="mode-switch" aria-label={t("sidebar.modeNew")}>
               <button className={newMode === "local" ? "active" : ""} onClick={() => switchMode("local")}>Local</button>
               <button className={newMode === "cloud" ? "active" : ""} onClick={() => switchMode("cloud")}>Cloud</button>
@@ -2334,26 +2416,27 @@ function App() {
           </>
         ) : <div className="sidebar-spacer" />}
         <nav className="sidebar-nav">
-          <button className={view === "chat" ? "active" : ""} onClick={() => setView("chat")}><Icon name="chat" />{t("nav.chat")}</button>
-          <button className={view === "workshop" ? "active" : ""} onClick={() => setView("workshop")}><Icon name="workshop" />{t("nav.workshop")}</button>
-          <button className={view === "providers" ? "active" : ""} onClick={() => setView("providers")}><Icon name="models" />{t("nav.providers")}</button>
-          <button className={view === "settings" ? "active" : ""} onClick={() => setView("settings")}><Icon name="settings" />{t("nav.settings")}</button>
+          <button className={view === "chat" ? "active" : ""} title={t("nav.chat")} aria-label={t("nav.chat")} onClick={() => setView("chat")}><Icon name="chat" /><span className="nav-text">{t("nav.chat")}</span></button>
+          <button className={view === "workshop" ? "active" : ""} title={t("nav.workshop")} aria-label={t("nav.workshop")} onClick={() => setView("workshop")}><Icon name="workshop" /><span className="nav-text">{t("nav.workshop")}</span></button>
+          <button className={view === "providers" ? "active" : ""} title={t("nav.providers")} aria-label={t("nav.providers")} onClick={() => setView("providers")}><Icon name="models" /><span className="nav-text">{t("nav.providers")}</span></button>
+          <button className={view === "settings" ? "active" : ""} title={t("nav.settings")} aria-label={t("nav.settings")} onClick={() => setView("settings")}><Icon name="settings" /><span className="nav-text">{t("nav.settings")}</span></button>
           {advanced ? (
             <>
-              <button className={view === "tools" ? "active" : ""} onClick={() => setView("tools")}><Icon name="tools" />{t("nav.tools")}</button>
-              <button className={view === "documents" ? "active" : ""} onClick={() => setView("documents")}><Icon name="documents" />{t("nav.documents")}</button>
-              <button className={view === "setup" ? "active" : ""} onClick={() => setView("setup")}><Icon name="setup" />{t("nav.setup")}</button>
-              <button className={view === "monitor" ? "active" : ""} onClick={() => setView("monitor")}><Icon name="monitor" />{t("nav.monitor")}</button>
-              <button className={view === "pc" ? "active" : ""} onClick={() => setView("pc")}><Icon name="monitor" />{t("nav.pc")}</button>
-              <button className={view === "music" ? "active" : ""} onClick={() => setView("music")}><Icon name="music" />{t("nav.music")}</button>
-              <button className={view === "video" ? "active" : ""} onClick={() => setView("video")}><Icon name="video" />{t("nav.video")}</button>
-              <button className={view === "cad" ? "active" : ""} onClick={() => setView("cad")}><Icon name="cad" />{t("nav.cad")}</button>
+              <button className={view === "tools" ? "active" : ""} title={t("nav.tools")} aria-label={t("nav.tools")} onClick={() => setView("tools")}><Icon name="tools" /><span className="nav-text">{t("nav.tools")}</span></button>
+              <button className={view === "documents" ? "active" : ""} title={t("nav.documents")} aria-label={t("nav.documents")} onClick={() => setView("documents")}><Icon name="documents" /><span className="nav-text">{t("nav.documents")}</span></button>
+              <button className={view === "setup" ? "active" : ""} title={t("nav.setup")} aria-label={t("nav.setup")} onClick={() => setView("setup")}><Icon name="setup" /><span className="nav-text">{t("nav.setup")}</span></button>
+              <button className={view === "monitor" ? "active" : ""} title={t("nav.monitor")} aria-label={t("nav.monitor")} onClick={() => setView("monitor")}><Icon name="monitor" /><span className="nav-text">{t("nav.monitor")}</span></button>
+              <button className={view === "pc" ? "active" : ""} title={t("nav.pc")} aria-label={t("nav.pc")} onClick={() => setView("pc")}><Icon name="monitor" /><span className="nav-text">{t("nav.pc")}</span></button>
+              <button className={view === "music" ? "active" : ""} title={t("nav.music")} aria-label={t("nav.music")} onClick={() => setView("music")}><Icon name="music" /><span className="nav-text">{t("nav.music")}</span></button>
+              <button className={view === "video" ? "active" : ""} title={t("nav.video")} aria-label={t("nav.video")} onClick={() => setView("video")}><Icon name="video" /><span className="nav-text">{t("nav.video")}</span></button>
+              <button className={view === "cad" ? "active" : ""} title={t("nav.cad")} aria-label={t("nav.cad")} onClick={() => setView("cad")}><Icon name="cad" /><span className="nav-text">{t("nav.cad")}</span></button>
             </>
           ) : null}
         </nav>
         <div className="sidebar-footer">
-          <button className="sidebar-foot-btn support" onClick={() => setOverlay("support")}><Icon name="support" size={17} />{t("nav.support")}</button>
-          <button className="sidebar-foot-btn" onClick={() => setOverlay("about")}><Icon name="info" size={17} />{t("nav.about")}</button>
+          <button className="sidebar-foot-btn support" title={t("nav.support")} aria-label={t("nav.support")} onClick={() => setOverlay("support")}><Icon name="support" size={17} /><span className="nav-text">{t("nav.support")}</span></button>
+          <button className="sidebar-foot-btn" title={t("nav.about")} aria-label={t("nav.about")} onClick={() => setOverlay("about")}><Icon name="info" size={17} /><span className="nav-text">{t("nav.about")}</span></button>
+          <button className="sidebar-foot-btn sidebar-collapse" title={t("sidebar.collapse")} aria-label={t("sidebar.collapse")} onClick={() => setSidebarMode(sidebarMode === "expanded" ? "compact" : "hidden")}><span aria-hidden="true">‹‹</span><span className="nav-text">{t("sidebar.collapse")}</span></button>
           <label className="switch-row advanced-switch">
             <input
               type="checkbox"
@@ -2387,6 +2470,7 @@ function App() {
         <header className="topbar">
 <div><span className="topbar-label">{t("top.workspace")}</span><h1>{view === "workshop" ? t("workshop.title") : view === "pc" ? t("nav.pc") : view === "music" ? t("nav.music") : view === "video" ? t("nav.video") : view === "cad" ? t("nav.cad") : view === "chat" ? (!hasEnabledProvider ? t("view.connectAI") : active?.title ?? t("view.newDialog")) : view === "providers" ? t("view.providers") : view === "tools" ? t("view.tools") : view === "documents" ? t("view.documents") : view === "setup" ? t("view.setup") : view === "monitor" ? t("view.monitor") : t("view.settings")}</h1></div>
           <div className="top-actions">
+            {sidebarMode === "hidden" ? <button type="button" className="secondary sidebar-restore" title={t("sidebar.restore")} aria-label={t("sidebar.restore")} onClick={() => setSidebarMode("expanded")}>☰</button> : null}
             {active ? <span className={`badge ${active.mode}`}>{active.mode === "local" ? "LOCAL ONLY" : "CLOUD"}</span> : null}
             {advanced ? (
               <div className="queue-anchor" ref={queueAnchorRef}>
@@ -2449,7 +2533,7 @@ function App() {
           </div>
         </header>
 
-        {error ? <div className="alert error" role="alert"><strong>Ошибка</strong><span>{error}</span><button onClick={() => setError(null)}>×</button></div> : null}
+        {error ? <div className="alert error" role="alert"><strong>{t("common.error")}</strong><span>{error}</span><ErrorActions seed={{ code: "ui.action_error", message: error, component: "ui", mode: active?.mode ?? newMode }} /><button onClick={() => setError(null)}>×</button></div> : null}
         {notice ? <div className="alert success"><span>{notice}</span><button onClick={() => setNotice(null)}>×</button></div> : null}
 
         {view === "chat" && !hasEnabledProvider ? (
@@ -2524,7 +2608,7 @@ function App() {
                 <article key={message.id} className={`message ${message.role} ${message.status}`}>
                   <div className="message-role">{message.role === "user" ? t("chat.you") : "UAW"}{message.status !== "complete" ? <span>{message.status}</span> : null}</div>
                   <div className="message-content">{message.content || (message.status === "error" ? t("chat.noAnswer") : "")}</div>
-                  {message.error ? <details className="message-error"><summary>{t("chat.errorDetails")}</summary>{message.error}</details> : null}
+                  {message.error ? <details className="message-error"><summary>{t("chat.errorDetails")}</summary>{message.error}<ErrorActions seed={{ code: "chat.message_error", message: message.error, component: "provider", task_stage: "chat", mode: active?.mode ?? newMode }} /></details> : null}
                 </article>
               ))}
               {streaming ? <article className="message assistant streaming"><div className="message-role">UAW <span>{t("chat.generating")}</span></div><div className="message-content">{streamingText || <span className="typing">{t("chat.waitingModel")}</span>}</div></article> : null}
@@ -2536,6 +2620,16 @@ function App() {
                 <div className="settings-grid">
                   <label>{t("chat.modelField")}<input value={editModel} onChange={(event) => setEditModel(event.target.value)} list={`models-${active.provider_id}`} /></label>
                   <label>{t("chat.maxTokens")}<input type="number" min="1" max="32768" value={editMaxTokens} onChange={(event) => setEditMaxTokens(Number(event.target.value))} /></label>
+                  {active.mode === "local" ? (
+                    <label>{t("chat.contextSize")}<select value={editContextTokens} onChange={(event) => setEditContextTokens(Number(event.target.value))}>{LOCAL_CONTEXT_OPTIONS.map((tokens) => <option key={tokens} value={tokens}>{tokens / 1024}K</option>)}</select></label>
+                  ) : <p className="full context-note">{t("chat.contextCloud")}</p>}
+                  <div className="full context-summary">
+                    <span>{t("chat.contextUsed", { used: estimatedUsedTokens.toLocaleString(localeTag), limit: active.mode === "local" ? `${editContextTokens / 1024}K` : t("chat.contextProviderValue") })}</span>
+                    {active.mode === "local" ? <div className="context-meter" aria-hidden="true"><span style={{ width: `${contextPercent}%` }} /></div> : null}
+                    {active.mode === "local" ? <small>{editedModelEntry && hardware ? t("chat.contextRecommendation", { recommended: `${recommendedContext / 1024}K` }) : t("chat.contextDefaultHint")}</small> : null}
+                    {contextTooLarge || (active.mode === "local" && editMaxTokens >= editContextTokens) ? <strong role="alert">{t("chat.contextOverflowWarning")}</strong> : null}
+                    {active.mode === "local" ? <small>{t("chat.contextTrim", { reserve: editMaxTokens.toLocaleString(localeTag) })}</small> : null}
+                  </div>
                   <label className="full">{t("chat.systemPrompt")}<textarea rows={3} value={editSystem} onChange={(event) => setEditSystem(event.target.value)} /></label>
                   <button className="secondary" onClick={() => void saveConversationSettings()} disabled={busyAction === "save-conversation"}>{t("chat.saveParams")}</button>
                 </div>
@@ -2658,7 +2752,7 @@ function App() {
                     {storageLocation.restart_required ? <div><dt>{t("storage.pendingLabel")}</dt><dd>{storageLocation.pending_root}</dd></div> : null}
                   </dl>
                   <StorageSpaceSummary refreshKey={`${storageLocation.active_root}|${storageLocation.pending_root}`} />
-                  {storageLocation.warning ? <p className="music-job-error" role="alert">{storageLocation.warning}</p> : null}
+                  {storageLocation.warning ? <div className="music-job-error" role="alert">{storageLocation.warning}<ErrorActions seed={{ code: "storage.warning", message: storageLocation.warning, component: "storage", task_stage: "storage" }} /></div> : null}
                   {storageLocation.source === "legacy" ? <p className="music-hint">{t("storage.legacyHint")}</p> : null}
                   {storageLocation.source === "environment" ? <p className="music-hint">{t("storage.envHint")}</p> : null}
                   {storageLocation.restart_required ? <p className="music-hint" role="status"><strong>{t("storage.restartNotice")}</strong></p> : null}
@@ -2678,7 +2772,7 @@ function App() {
                         {storageMigrationPlan.possible ? <div><dt>{t("storage.migration.sizeLabel")}</dt><dd>{formatBackupSize(storageMigrationPlan.total_bytes)} · {t("storage.migration.filesCount", { count: storageMigrationPlan.total_files })}</dd></div> : null}
                         {storageMigrationPlan.possible && storageMigrationPlan.free_bytes !== null ? <div><dt>{t("storage.migration.freeLabel")}</dt><dd>{formatBackupSize(storageMigrationPlan.free_bytes)}</dd></div> : null}
                       </dl>
-                      {storageMigrationPlan.possible ? <p className="music-hint">{t("storage.migration.planText")}</p> : <p className="music-job-error" role="alert">{storageMigrationPlan.reasons.join(" ")}</p>}
+                      {storageMigrationPlan.possible ? <p className="music-hint">{t("storage.migration.planText")}</p> : <div className="music-job-error" role="alert">{storageMigrationPlan.reasons.join(" ")}<ErrorActions seed={{ code: "storage.migration_blocked", message: storageMigrationPlan.reasons.join(" "), component: "storage-migration", task_stage: "migration" }} /></div>}
                       {storageMigrationPlan.possible && storageMigrationPlan.ollama_present ? (
                         storageMigrationPlan.ollama_running
                           ? <p className="music-hint">{t("storage.migration.ollamaRunning", { size: formatBackupSize(storageMigrationPlan.ollama_bytes) })}</p>
@@ -2790,11 +2884,25 @@ function App() {
                 <p className="music-hint" role="status">{t("cleanup.report", { removed: storageInventoryReport.removed.length, size: formatBackupSize(storageInventoryReport.freed_bytes) })}{storageInventoryReport.failed.length > 0 ? " " + t("cleanup.reportFailed", { count: storageInventoryReport.failed.length }) + " " + storageInventoryReport.failed.join("; ") : ""}</p>
               ) : null}
             </div>
+            <div className="panel narrow diagnostic-settings-panel">
+              <div className="section-heading">
+                <div><h2>{t("diagnostics.settingsTitle")}</h2><p>{t("diagnostics.settingsText")}</p></div>
+              </div>
+              <p className="muted">{t("diagnostics.systemCheckIntro")}</p>
+              <div className="form-actions">
+                <button type="button" className="primary" onClick={() => void runSystemCheck()} disabled={systemCheckBusy}>{systemCheckBusy ? t("diagnostics.systemChecking") : t("diagnostics.systemCheck")}</button>
+                <button type="button" className="secondary" onClick={() => requestDiagnostic({ code: "manual.diagnostics", message: t("diagnostics.manualMessage"), component: "diagnostics", task_stage: "settings" })}>{t("diagnostics.saveReport")}</button>
+                <a className="button secondary" href={DIAGNOSTIC_FORM_URL} target="_blank" rel="noreferrer">{t("diagnostics.openForm")}</a>
+              </div>
+              {systemCheckError ? <p className="backup-inline-error" role="alert">{systemCheckError}</p> : null}
+              {systemCheck ? <SystemCheckResult check={systemCheck} /> : null}
+            </div>
             <div className="panel narrow appearance-panel">
               <div className="section-heading">
                 <div><h2>{t("settings.appearanceTitle")}</h2><p>{t("settings.appearanceText")}</p></div>
               </div>
               <div className="appearance-options">
+                <label className="sidebar-appearance-option"><span><strong>{t("settings.sidebarTitle")}</strong><small>{t("settings.sidebarHint")}</small></span><select value={sidebarMode} onChange={(event) => setSidebarMode(event.target.value as SidebarMode)}><option value="expanded">{t("settings.sidebarExpanded")}</option><option value="compact">{t("settings.sidebarCompact")}</option><option value="hidden">{t("settings.sidebarHidden")}</option></select></label>
                 <label className="switch-row setting-switch">
                   <input type="checkbox" checked={highContrast} onChange={(event) => setHighContrast(event.target.checked)} />
                   <span className="slider-track" aria-hidden="true"><span className="slider-thumb" /></span>
@@ -2893,7 +3001,7 @@ function App() {
                   ) : (
                     <>
                       {appUpdateStatus?.last_error ? (
-                        <p className="muted small" role="alert">{t(appUpdateErrorKey(appUpdateStatus.last_error))}</p>
+                        <div className="muted small" role="alert"><span>{t(appUpdateErrorKey(appUpdateStatus.last_error))}</span><ErrorActions seed={{ code: `app_update.${appUpdateStatus.last_error}`, message: `${t(appUpdateErrorKey(appUpdateStatus.last_error))} (${appUpdateStatus.last_error})`, component: "app-update", task_stage: "update" }} /></div>
                       ) : null}
                       {appUpdateStatus?.last_error === "signature" ? null : appUpdateStatus?.available_version ? (
                         <div className="app-update-available">
@@ -2928,7 +3036,7 @@ function App() {
                     <p className="muted small">{t("updates.notConfigured")}</p>
                   ) : (
                     <>
-                      <p className="muted small">
+                      <div className="muted small">
                         {catalogStatus.last_error
                           ? t(catalogErrorKey(catalogStatus.last_error))
                           : catalogStatus.updates.length > 0
@@ -2936,7 +3044,8 @@ function App() {
                             : catalogStatus.catalog_version > 0
                               ? t("updates.upToDate")
                               : t("updates.ready")}
-                      </p>
+                        {catalogStatus.last_error ? <ErrorActions seed={{ code: `catalog.${catalogStatus.last_error}`, message: t(catalogErrorKey(catalogStatus.last_error)), component: "catalog", task_stage: "update" }} /> : null}
+                      </div>
                       {catalogStatus.checked_at_unix_ms ? (
                         <p className="muted small">{t("updates.lastChecked")}: {new Date(catalogStatus.checked_at_unix_ms).toLocaleString(localeTag, { dateStyle: "medium", timeStyle: "short" })}</p>
                       ) : null}
@@ -3025,7 +3134,7 @@ function App() {
                   </div>
                   <h3>{task.goal}</h3>
                   {task.status === "awaiting_confirmation" && taskPendingDetail(task) ? <code className="task-pending">{taskPendingDetail(task)}</code> : null}
-                  {task.error ? <p className="task-error">{task.error}</p> : null}
+                  {task.error ? <div className="task-error">{task.error}<ErrorActions seed={{ code: "agent.task_failed", message: task.error, component: "agent", task_stage: task.status }} /></div> : null}
                   <div className="task-actions">
                     {task.status === "awaiting_confirmation" ? <><button className="primary" onClick={() => void confirmTask(task.id, true)} disabled={busyAction === `task-${task.id}`}>{t("common.confirm")}</button><button className="danger" onClick={() => void confirmTask(task.id, false)} disabled={busyAction === `task-${task.id}`}>{t("common.reject")}</button></> : null}
                     {["planning", "planned", "running"].includes(task.status) ? <button onClick={() => void cancelTask(task.id)}>{t("common.cancel")}</button> : null}
@@ -3079,7 +3188,7 @@ function App() {
                 </form>
               ) : null}
               {projectNote ? <p className="file-note success" role="status">{projectNote}</p> : null}
-              {projectError ? <div className="file-note error" role="alert"><span>{projectError}</span><button type="button" aria-label={t("common.close")} onClick={() => setProjectError(null)}>×</button></div> : null}
+              {projectError ? <div className="file-note error" role="alert"><span>{projectError}</span><ErrorActions seed={{ code: "documents.error", message: projectError, component: "documents", task_stage: "documents" }} /><button type="button" aria-label={t("common.close")} onClick={() => setProjectError(null)}>×</button></div> : null}
               {projectBusy === "list" && projectEntries.length === 0 ? (
                 <p className="file-empty">{t("files.loading")}</p>
               ) : projectEntries.length === 0 ? (
@@ -3195,6 +3304,14 @@ function App() {
                 </>
               ) : <p className="muted">{t("setup.loading")}</p>}
             </div>
+            <div className="panel">
+              <div className="section-heading">
+                <div><h2>{t("diagnostics.systemCheckTitle")}</h2><p>{t("diagnostics.systemCheckIntro")}</p></div>
+                <button className="primary" onClick={() => void runSystemCheck()} disabled={systemCheckBusy}>{systemCheckBusy ? t("diagnostics.systemChecking") : t("diagnostics.systemCheck")}</button>
+              </div>
+              {systemCheckError ? <p className="backup-inline-error" role="alert">{systemCheckError}</p> : null}
+              {systemCheck ? <SystemCheckResult check={systemCheck} /> : null}
+            </div>
             <div className="panel image-studio">
               <div className="section-heading">
                 <div>
@@ -3249,7 +3366,7 @@ function App() {
                   <div className="form-actions"><button className="primary" onClick={() => void generateImage()} disabled={busyAction !== null || !imagePrompt.trim()}>{busyAction === "image-generate" ? t("imageModels.generating") : t("imageModels.generate")}</button></div>
                   {comfyJobs.length ? (
                     <div className="image-job-list">
-                      {comfyJobs.slice(0, 4).map((job) => <div className="image-job" key={job.id}><span className={`task-status ${job.status}`}>{comfyJobStatusLabel(job.status)}</span><span>{job.label}</span>{job.outputs?.files?.length ? <small>{t("imageModels.savedFiles", { count: job.outputs.files.length })}</small> : job.error ? <small>{job.error}</small> : null}</div>)}
+                      {comfyJobs.slice(0, 4).map((job) => <div className="image-job" key={job.id}><span className={`task-status ${job.status}`}>{comfyJobStatusLabel(job.status)}</span><span>{job.label}</span>{job.outputs?.files?.length ? <small>{t("imageModels.savedFiles", { count: job.outputs.files.length })}</small> : job.error ? <div><small>{job.error}</small><ErrorActions seed={{ code: "comfy.job_failed", message: job.error, component: "comfyui", task_stage: "image", engine_name: "ComfyUI", engine_status: job.status }} /></div> : null}</div>)}
                     </div>
                   ) : null}
                 </div>
@@ -3447,7 +3564,7 @@ function App() {
                 {comfyJobs.map((job) => <article className={`comfy-job ${job.status}`} key={job.id}>
                   <div className="comfy-job-head"><span className="task-id">#{job.id}</span><span className={`task-status ${job.status}`}>{comfyJobStatusLabel(job.status)}</span><strong>{job.label}</strong><time>{new Date(job.updated_at_unix_ms).toLocaleTimeString(localeTag, { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time></div>
                   {job.prompt_id ? <code className="comfy-prompt">{t("comfyQueue.prompt", { id: job.prompt_id })}</code> : null}
-                  {job.error ? <p className="task-error">{job.error}</p> : null}
+                  {job.error ? <div className="task-error">{job.error}<ErrorActions seed={{ code: "music.job_failed", message: job.error, component: "acestep", task_stage: "music", engine_name: "ACE-Step", engine_status: job.status }} /></div> : null}
                   {job.outputs?.files?.length ? <div className="comfy-outputs">{job.outputs.files.map((file) => <div key={file.relative_path}><span>{file.relative_path.split("/").pop()}</span><small>{file.content_type} · {formatSize(file.bytes)}</small></div>)}</div> : null}
                   <div className="task-actions">
                     {["queued", "submitted", "running"].includes(job.status) ? <button onClick={() => void cancelComfyJob(job.id)} disabled={busyAction === `comfy-job-${job.id}`}>{t("common.cancel")}</button> : null}
@@ -3520,7 +3637,7 @@ function App() {
                 </>
               )}
 
-              {backupDialogError ? <p className="backup-inline-error" role="alert">{backupDialogError}</p> : null}
+              {backupDialogError ? <div className="backup-inline-error" role="alert">{backupDialogError}<ErrorActions seed={{ code: "backup.operation_failed", message: backupDialogError, component: "backup", task_stage: "backup" }} /></div> : null}
 
               {transferring ? (
                 <div className="backup-progress" role="status" aria-live="polite">
@@ -3548,6 +3665,8 @@ function App() {
           </div>
         );
       })() : null}
+
+      {diagnosticSeed ? <DiagnosticDialog seed={diagnosticSeed} onClose={() => setDiagnosticSeed(null)} /> : null}
 
       {overlay === "help" ? <HelpGuide onClose={() => setOverlay(null)} /> : null}
 
@@ -3586,6 +3705,7 @@ function App() {
             <p>{t("about.description")}</p>
             <div className="about-box"><strong>{t("about.cost")}</strong><p>{t("about.pricing")}</p></div>
             <div className="about-box"><strong>{t("about.contacts")}</strong><div className="contact-list">{APP_INFO.contacts.map((contact) => <span key={contact.label}>{contact.label === "Автор" ? t("about.author") : contact.label}: {contact.href ? <a href={contact.href}>{contact.value}</a> : contact.value}</span>)}</div></div>
+            <div className="about-box"><strong>{t("diagnostics.title")}</strong><p>{t("diagnostics.aboutNote")}</p><div className="form-actions"><button type="button" className="secondary" onClick={() => { setOverlay(null); setDiagnosticSeed({ code: "manual.diagnostics", message: t("diagnostics.manualMessage"), component: "diagnostics", task_stage: "about" }); }}>{t("diagnostics.saveReport")}</button><a className="button secondary" href={DIAGNOSTIC_FORM_URL} target="_blank" rel="noreferrer">{t("diagnostics.openForm")}</a></div></div>
             <p className="muted">{t("about.localNote")}</p>
           </div>
         </div>

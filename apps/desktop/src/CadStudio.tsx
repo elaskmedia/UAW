@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useI18n } from "./i18n";
+import { ErrorActions } from "./diagnostics";
 import { LocalModelsPanel, useLocalModels } from "./LocalModels";
 import { RuntimeSetupControls, useRuntimeSetup } from "./RuntimeSetup";
 import { Select } from "./Select";
@@ -329,7 +330,7 @@ export function CadStudio() {
         <div><h2>{t("cad.title")}</h2><p>{t("cad.subtitle")}</p></div>
         <span className="badge local">{t("cad.localBadge")}</span>
       </div>
-      {error ? <div className="notice error" role="alert">{error}</div> : null}
+      {error ? <div className="notice error" role="alert">{error}<ErrorActions seed={{ code: "cad.error", message: error, component: "cad", task_stage: "cad" }} /></div> : null}
       {notice ? <div className="notice" role="status">{notice}</div> : null}
 
       <div className="panel">
@@ -444,7 +445,7 @@ export function CadStudio() {
                 {!isParametric ? <span>{String(parameters.source_kind ?? "").toUpperCase()} → {String(parameters.target_kind ?? "").toUpperCase()}</span> : null}
                 {!isParametric && typeof parameters.source === "string" ? <span className="music-path"><code>{parameters.source}</code></span> : null}
               </div>
-              {job.error ? <p className="music-job-error">{job.error}</p> : null}
+              {job.error ? <div className="music-job-error">{job.error}<ErrorActions seed={{ code: "cad.job_failed", message: job.error, component: "cad", task_stage: "cad", engine_name: "Blender/FreeCAD/CadQuery" }} /></div> : null}
               {validation ? <div className="music-job-meta">
                 <span>{t("cad.dimensions")}: {formatExtents(validation.extents_mm)}</span>
                 {validation.expected_extents_mm ? <span>{t("cad.expected")}: {formatExtents(validation.expected_extents_mm)}</span> : null}

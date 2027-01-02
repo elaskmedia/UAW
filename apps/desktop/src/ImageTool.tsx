@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Icon } from "./Icon";
 import { useI18n } from "./i18n";
+import { ErrorActions } from "./diagnostics";
 import { LocalModelsPanel, useLocalModels, type LocalModel } from "./LocalModels";
 import { DownloadRateLabel } from "./DownloadMetrics";
 import { StorageSpaceSummary } from "./StorageSpace";
@@ -372,7 +373,7 @@ export function ImageTool({ onOpenSetup }: { onOpenSetup?: () => void }) {
 
   return (
     <div className="workshop-embed-grid image-workshop-tool">
-      {error ? <div className="notice error workshop-wide-notice" role="alert">{error}</div> : null}
+      {error ? <div className="notice error workshop-wide-notice" role="alert">{error}<ErrorActions seed={{ code: "image.error", message: error, component: "comfyui", task_stage: "image", engine_name: "ComfyUI" }} /></div> : null}
       {notice ? <div className="notice workshop-wide-notice" role="status">{notice}</div> : null}
       <div className="workshop-embed-left image-workshop-controls">
         <div className="workshop-card image-model-section">
@@ -484,7 +485,7 @@ export function ImageTool({ onOpenSetup }: { onOpenSetup?: () => void }) {
                 </div>
                 <span className={"badge " + (displayJob.status === "completed" ? "local" : displayJob.status === "failed" ? "cloud" : "")}>{t("comfyQueue.status." + displayJob.status)}</span>
               </div>
-              {displayJob.error ? <div className="notice error" role="alert">{displayJob.error}</div> : null}
+              {displayJob.error ? <div className="notice error" role="alert">{displayJob.error}<ErrorActions seed={{ code: "image.job_failed", message: displayJob.error, component: "comfyui", task_stage: "image", engine_name: "ComfyUI", engine_status: displayJob.status }} /></div> : null}
               {displayJob.status === "completed" && previewUrl ? <img className="image-preview" src={previewUrl} alt={t("imageModels.previewAlt")} /> : null}
               {displayJob.status === "completed" && !previewUrl ? (
                 <div className="image-preview-placeholder">

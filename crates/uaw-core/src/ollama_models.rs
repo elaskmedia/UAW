@@ -841,6 +841,7 @@ mod tests {
                 system_prompt: Some("Отвечай очень кратко, одним предложением.".into()),
                 temperature: Some(0.2),
                 max_tokens: Some(96),
+                context_tokens: None,
             })
             .expect("create conversation");
         let question = "Назови столицу Франции и одно слово о ней.";

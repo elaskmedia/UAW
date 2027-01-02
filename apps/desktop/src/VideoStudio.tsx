@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useI18n } from "./i18n";
+import { ErrorActions } from "./diagnostics";
 import { LocalModelsPanel, useLocalModels, type LocalModel } from "./LocalModels";
 import { DownloadRateLabel } from "./DownloadMetrics";
 import { StorageSpaceSummary } from "./StorageSpace";
@@ -356,7 +357,7 @@ export function VideoStudio({ embedded = false }: { embedded?: boolean } = {}) {
         <div><h2>{t("video.title")}</h2><p>{t("video.subtitle")}</p></div>
         <span className="badge local">{t("video.localBadge")}</span>
       </div>
-      {error ? <div className="notice error" role="alert">{error}</div> : null}
+      {error ? <div className="notice error" role="alert">{error}<ErrorActions seed={{ code: "video.error", message: error, component: "comfyui", task_stage: "video", engine_name: "ComfyUI" }} /></div> : null}
       {notice ? <div className="notice" role="status">{notice}</div> : null}
 
       <div className="music-grid">
@@ -476,7 +477,7 @@ export function VideoStudio({ embedded = false }: { embedded?: boolean } = {}) {
                   <span>seed {parameters.seed}</span>
                 </div>
               </> : null}
-              {job.error ? <p className="music-job-error">{job.error}</p> : null}
+              {job.error ? <div className="music-job-error">{job.error}<ErrorActions seed={{ code: "video.job_failed", message: job.error, component: "comfyui", task_stage: "video", engine_name: "ComfyUI", engine_status: job.status }} /></div> : null}
               {terminal || job.status === "queued" || job.status === "submitted" || job.status === "running" ? <div className="form-actions">
                 {!terminal ? <button type="button" className="danger" onClick={() => void cancelJob(job.id)} disabled={busy !== null}>{t("video.cancel")}</button> : null}
                 {terminal ? <button type="button" className="secondary" onClick={() => void retryJob(job.id)} disabled={busy !== null || !model?.installed}>{t("video.retry")}</button> : null}

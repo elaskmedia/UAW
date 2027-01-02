@@ -8,6 +8,7 @@ pub mod comfy;
 pub mod components;
 pub mod config;
 pub mod db;
+pub mod diagnostics;
 pub mod documents;
 pub mod engine_supervisor;
 pub mod external_engines;
@@ -120,6 +121,7 @@ impl P0Application {
             .open_append_file(Path::new("logs/core.jsonl"))
             .map_err(|error| format!("unsafe log path: {error}"))?;
         let logger = StructuredLogger::from_file(log_file, &config.log_level);
+        logger.enable_error_capture(root);
         let maintenance = crate::maintenance::run_startup_cleanup(root);
         logger.log(
             "info",
@@ -217,6 +219,11 @@ impl P0Application {
 
     pub fn storage_root(&self) -> &Path {
         &self.config.storage_root
+    }
+
+    /// Shared logger, including the registered secret registry used by redaction.
+    pub fn logger(&self) -> StructuredLogger {
+        self.logger.clone()
     }
 
     pub fn catalog_source_url(&self) -> Option<String> {

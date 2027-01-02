@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "./i18n";
+import { ErrorActions } from "./diagnostics";
 import { Select } from "./Select";
 
 type PcSession = { id: number; kind: string; target: string; status: string; summary: string; created_at_unix_ms: number; updated_at_unix_ms: number };
@@ -134,7 +135,7 @@ export function PcControl() {
   return (
     <section className="pc-control">
       <div className="section-heading"><div><h2>{t("pc.title")}</h2><p>{t("pc.subtitle")}</p></div><span className="badge local">{t("pc.localOnly")}</span></div>
-      {error ? <div className="notice error" role="alert">{error}</div> : null}
+      {error ? <div className="notice error" role="alert">{error}<ErrorActions seed={{ code: "pc_control.error", message: error, component: "pc-control", task_stage: "pc-control" }} /></div> : null}
       <div className="pc-grid">
         <div className="panel">
           <h2>{t("pc.domainsTitle")}</h2><p>{t("pc.domainsHint")}</p>

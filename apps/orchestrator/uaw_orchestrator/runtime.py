@@ -6,6 +6,7 @@ import json
 import platform
 import sys
 import time
+import traceback
 from typing import Any, BinaryIO, TextIO
 
 CONTRACT_VERSION = "1.0"
@@ -132,7 +133,11 @@ def serve(input_stream: BinaryIO, protocol_stream: BinaryIO, diagnostics: TextIO
             try:
                 response, shutdown = dispatch(decoded)
             except Exception:
-                _log("error", "ipc.internal_error")
+                _log(
+                    "error",
+                    "ipc.internal_error",
+                    traceback=traceback.format_exc()[-8000:],
+                )
                 response, shutdown = _error_response(
                     decoded.get("id") if isinstance(decoded, dict) else None,
                     -32603,
@@ -156,6 +161,13 @@ def main() -> int:
     sys.stdout = diagnostics
     try:
         return serve(sys.stdin.buffer, protocol_stream, diagnostics)
+    except BaseException as error:
+        _log(
+            "error",
+            "runtime.unhandled_exception",
+            traceback="".join(traceback.format_exception(error))[-8000:],
+        )
+        return 1
     finally:
         sys.stdout = original_stdout
 
